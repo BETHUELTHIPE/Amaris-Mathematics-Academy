@@ -4,6 +4,7 @@ from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.core import mail
+from django.core.exceptions import ValidationError
 from django.test import TestCase
 from django.urls import reverse
 from openpyxl import load_workbook
@@ -14,9 +15,17 @@ from .authentication import SupabaseStudentAuthentication
 from .models import Course, CourseCategory, Enrollment, StudentRecord
 from .student_views import _paid_enrollments
 from .tasks import deliver_student_alerts
+from .teaching import teacher_note
 from .testing import REGISTRATION
 
 TEACHER = {**REGISTRATION, "account_type": "teacher", "is_adult": True, "parent_name": "", "parent_email": ""}
+TEACHER |= {"teaching_grades": ["ncv:NCV Level 2", "caps:Grade 10"], "teaching_subjects": ["Mathematics", "Accounting"]}
+
+TAUGHT = {
+    "school": REGISTRATION["institution"],
+    "grades": ["caps:Grade 10", "ncv:NCV Level 2"],
+    "subjects": ["Mathematics", "Accounting"],
+}
 
 
 def make_person(name, **fields):
@@ -49,7 +58,11 @@ class TeacherAccountTests(APITestCase):
         response = self.ask()
         teacher = StudentRecord.objects.get()
         self.assertRegex(teacher.student_number, r"^TCH-20\d\d-\d{5,}$")
-        self.assertEqual(response.data, {"student_number": teacher.student_number, "is_teacher": True})
+        self.assertEqual(
+            response.data, {"student_number": teacher.student_number, "is_teacher": True, "teaching": TAUGHT}
+        )
+        self.assertEqual(teacher.teaching_grades, "CAPS Grade 10, NC(V) Level 2")
+        self.assertEqual(teacher.teaching_subjects, "Mathematics, Accounting")
         deliver_student_alerts()
         self.assertEqual(len(mail.outbox), 1)
         self.assertIn("Your teacher number", mail.outbox[0].subject)
@@ -70,9 +83,45 @@ class TeacherAccountTests(APITestCase):
         wrong = {"curriculum": "ncv", "academic_level": "Grade 10"}
         self.assertEqual(self.ask("student-curriculum", data=wrong).status_code, 400)
 
+    def test_a_teacher_changes_what_they_teach_and_leaves_a_class_they_dropped(self):
+        self.ask()
+        kept = {"grades": ["caps:Grade 10", "ieb:Grade 9"], "subjects": ["Mathematics"]}
+        self.assertEqual(self.ask("student-teaching", data=kept).status_code, 200)
+        self.assertEqual(self.ask("student-curriculum").data, {"curriculum": "caps", "academic_level": "Grade 10"})
+        left = {"grades": ["university:University", "ieb:Grade 9"], "subjects": ["Statistics", "statistics "]}
+        answer = self.ask("student-teaching", data=left)
+        self.assertEqual((answer.data["grades"], answer.data["subjects"]), (left["grades"][::-1], ["Statistics"]))
+        self.assertEqual(self.ask("student-curriculum").data, {"curriculum": "ieb", "academic_level": "Grade 9"})
+        for wrong in (
+            {"grades": []},
+            {"grades": ["adult:Adult learner"]},
+            {"subjects": []},
+            {"subjects": ["a, b"]},
+            {"subjects": ["x" * 41]},
+            {"subjects": [f"Subject {n}" for n in range(9)]},
+        ):
+            with self.subTest(wrong=wrong):
+                self.assertEqual(self.ask("student-teaching", data={**left, **wrong}).status_code, 400)
+
+    def test_details_that_are_not_valid_are_left_for_the_teacher_to_add(self):
+        answer = self.ask(metadata={**TEACHER, "teaching_grades": "all", "teaching_subjects": [1]})
+        self.assertEqual(answer.data["teaching"], {**TAUGHT, "grades": [], "subjects": []})
+
+    def test_a_tutor_reads_what_the_teacher_teaches(self):
+        self.assertEqual(teacher_note(make_person("lerato")), "")
+        teacher = make_person("thandi", is_teacher=True)
+        self.assertEqual(teacher_note(teacher), "This is a school teacher in training, not a learner.")
+        teacher.teaching_subjects, teacher.teaching_grades = "Mathematics", "CAPS Grade 10, IEB Grade 9"
+        self.assertTrue(teacher_note(teacher).endswith(" Teaches Mathematics for CAPS Grade 10, IEB Grade 9."))
+        teacher.full_clean()
+        teacher.teaching_grades = "Grade 10"
+        self.assertRaises(ValidationError, teacher.full_clean)
+
     def test_a_learner_cannot_become_a_teacher_or_change_grade(self):
         self.ask(metadata=REGISTRATION)
         self.assertFalse(self.ask(metadata=TEACHER).data["is_teacher"])
+        self.assertIsNone(self.ask().data["teaching"])
+        self.assertEqual(self.ask("student-teaching", data={"grades": [], "subjects": []}).status_code, 403)
         other = {"curriculum": "ieb", "academic_level": "Grade 8"}
         self.assertEqual(self.ask("student-curriculum", metadata=TEACHER, data=other).status_code, 409)
 

@@ -22,7 +22,7 @@ import { StudentWorkflowVisuals } from "@/components/site/student-workflow-visua
 import { StudentCurriculumContext } from "@/components/site/student-curriculum-context";
 import { NewYearGrade } from "@/components/site/new-year-grade";
 import { SchoolRequests } from "@/components/site/school-sharing";
-import { getNewYear, getSchoolSharing, getStudentCurriculum, getStudentNumber, isSchoolTeacher } from "@/lib/student-api";
+import { getNewYear, getSchoolSharing, getStudentCurriculum, getStudentNumber, getTeaching } from "@/lib/student-api";
 import { getStudentCourses, getStudentOrders, getStudentVideoRequests } from "@/lib/student-api";
 
 export const dynamic = "force-dynamic";
@@ -243,11 +243,12 @@ export default async function DashboardPage({ searchParams }: {
   const user = await requireVerifiedStudent("/dashboard");
   const firstName = user.firstName;
   const profileSaved = user.emailVerified;
-  const [{ courses_page, videos_page }, scope, studentNumber, newYear, schools, teacher] = await Promise.all([
+  const [{ courses_page, videos_page }, scope, studentNumber, newYear, schools, teaching] = await Promise.all([
     searchParams, getStudentCurriculum().catch(() => undefined), getStudentNumber().catch(() => null),
     getNewYear().catch(() => null), getSchoolSharing().catch(() => []),
-    isSchoolTeacher(),
+    getTeaching(),
   ]);
+  const teacher = teaching !== null;
   return <StudentDashboardShell
     active="overview"
     title={`Welcome, ${firstName}.`}
@@ -293,7 +294,7 @@ export default async function DashboardPage({ searchParams }: {
   >
     <NewYearGrade newYear={newYear} />
     <SchoolRequests schools={schools} />
-    <StudentCurriculumContext scope={scope} teacher={teacher} />
+    <StudentCurriculumContext scope={scope} teaching={teaching} page="/dashboard" />
     <Suspense fallback={<p role="status" className="mb-4 min-h-24 rounded-2xl border border-[#dce4ef] bg-white p-4 text-sm text-[#465e7d] sm:p-5">Loading your live classes…</p>}>
       <StudentLiveClasses />
     </Suspense>

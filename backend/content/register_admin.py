@@ -286,13 +286,23 @@ class StudentRecordAdmin(RegisterAdmin):
 
 @admin.register(SchoolTeacher)
 class SchoolTeacherAdmin(StudentRecordAdmin):
-    """School teachers in training, with the grade or level that each one works in at the moment."""
+    """School teachers in training, with the school, subjects and grades that each one teaches."""
 
     lists_teachers = True
-    list_display = tuple(field for field in StudentRecordAdmin.list_display if field != "is_adult")
+    list_display = (
+        *StudentRecordAdmin.list_display[:5],
+        "institution",
+        "teaching_subjects",
+        "teaching_grades",
+        *StudentRecordAdmin.list_display[8:],
+    )
+    list_filter = ("is_active", "created_at", SchoolProvinceFilter)
+    search_fields = (*StudentRecordAdmin.search_fields, "teaching_subjects", "teaching_grades")
     export_columns = (
         ("Teacher number", "student_number"),
         *(column for column in StudentRecordAdmin.export_columns[1:] if column[1] != "adult_word"),
+        ("Teaches subjects", "teaching_subjects"),
+        ("Teaches grades", "teaching_grades"),
     )
 
     @admin.display(description="teacher number", ordering="student_number")

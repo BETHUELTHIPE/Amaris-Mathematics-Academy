@@ -1,7 +1,7 @@
 "use server";
 
-import { offeredCurriculum, teacherCurriculum } from "@/lib/student-curriculum";
-import { parentDetailsFromForm, registrationDetails, schoolCode, teacherParentDetails } from "@/lib/student-registration";
+import { offeredCurriculum } from "@/lib/student-curriculum";
+import { parentDetailsFromForm, registrationDetails, schoolCode, teacherParentDetails, teachingFromForm } from "@/lib/student-registration";
 import { parseLocation } from "@/lib/location-server";
 import { redirect } from "next/navigation";
 import { z } from "zod";
@@ -58,6 +58,8 @@ export async function registerAction(formData: FormData) {
   const page = teacher ? "/teachers/register" : "/register";
   const location = await parseLocation(Object.fromEntries(formData));
   if (!location.value) redirectWithMessage(page, "error", Object.values(location.errors)[0] || "Please choose your location.");
+  const teaching = teacher ? teachingFromForm(formData) : null;
+  if (teaching && "error" in teaching) redirectWithMessage(page, "error", teaching.error);
   const parsed = registrationSchema.safeParse({
     firstName: formData.get("firstName"),
     lastName: formData.get("lastName"),
@@ -65,8 +67,9 @@ export async function registerAction(formData: FormData) {
     mobile: formData.get("mobile"),
     province: location.value.province,
     institution: formData.get("institution"),
-    curriculum: formData.get("curriculum"),
-    academicLevel: formData.get("academicLevel"),
+    // A teacher starts in the first class they ticked.
+    curriculum: teaching?.first.curriculum ?? formData.get("curriculum"),
+    academicLevel: teaching?.first.academic_level ?? formData.get("academicLevel"),
     password: formData.get("password"),
     confirmPassword: formData.get("confirmPassword"),
     termsAccepted: formData.get("terms") === "on",
@@ -81,9 +84,6 @@ export async function registerAction(formData: FormData) {
   }
 
   const values = parsed.data;
-  if (teacher && !teacherCurriculum(values.curriculum, values.academicLevel)) {
-    redirectWithMessage(page, "error", "Choose the curriculum and the grade or level you want to start with.");
-  }
   const parent = teacher ? { value: teacherParentDetails } : parentDetailsFromForm(formData, values.email);
   if ("error" in parent) redirectWithMessage(page, "error", parent.error);
   const verificationPath = `/verify-email?email=${encodeURIComponent(values.email)}&registered=1`;
@@ -96,7 +96,7 @@ export async function registerAction(formData: FormData) {
       options: {
         emailRedirectTo: `${getSiteUrl()}/auth/confirm?next=/dashboard`,
         data: {
-          ...(teacher ? { account_type: "teacher" } : {}),
+          ...(teaching ? { account_type: "teacher", teaching_grades: teaching.grades, teaching_subjects: teaching.subjects } : {}),
           first_name: values.firstName,
           last_name: values.lastName,
           mobile: values.mobile,

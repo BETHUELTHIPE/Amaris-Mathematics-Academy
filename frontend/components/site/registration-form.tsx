@@ -7,8 +7,8 @@ import { SafeFormDraft } from "@/components/site/safe-form-draft";
 import { SchoolField } from "@/components/site/school-field";
 import { StudentCurriculumFields } from "@/components/site/student-curriculum-fields";
 import { StudentDetailField as AuthField } from "@/components/site/student-detail-field";
+import { TeachingFields } from "@/components/site/teaching-fields";
 import type { InitialLocation } from "@/lib/location-data";
-import { teacherScopes } from "@/lib/student-curriculum";
 import { mobileMessage, mobilePattern, teacherSchoolHint } from "@/lib/student-registration";
 
 /** The registration form of a student, and of a school teacher who trains with us. */
@@ -18,15 +18,14 @@ export function RegistrationForm({ error, location, teacher = false }: { error?:
     {error && <Alert variant="destructive" className="mt-6"><AlertDescription>{error}</AlertDescription></Alert>}
     <form action={registerAction} className="mt-7 grid gap-5">
       {teacher && <input type="hidden" name="accountType" value="teacher" />}
-      <SafeFormDraft draftKey={draftKey} allowedFields={["firstName", "lastName", "email", "mobile", "institution"]} />
+      <SafeFormDraft draftKey={draftKey} allowedFields={["firstName", "lastName", "email", "mobile", "institution", ...(teacher ? ["otherSubjects"] : [])]} />
       <div className="grid gap-5 sm:grid-cols-2"><AuthField label="First name" name="firstName" minLength={2} maxLength={80} autoComplete="given-name" /><AuthField label="Last name" name="lastName" minLength={2} maxLength={80} autoComplete="family-name" /></div>
       <div className="grid gap-5 sm:grid-cols-2"><AuthField label="Email address" name="email" type="email" autoComplete="email" /><AuthField label="Cell number" name="mobile" type="tel" autoComplete="tel" maxLength={24} pattern={mobilePattern} title={mobileMessage} placeholder="071 234 5678" /></div>
       <LocationFields initial={location} draftKey={draftKey} returnTo={teacher ? "/teachers/register" : "/register"} />
-      {teacher ? <fieldset>
-        <legend className="mb-3 text-sm leading-6 text-[#52617a]">Choose the grade or level you want to start with. You can change it whenever you like.</legend>
-        <StudentCurriculumFields allowedScopes={teacherScopes} />
-      </fieldset> : <StudentCurriculumFields />}
-      {teacher ? <SchoolField label="School, college or university where you teach" hint={teacherSchoolHint} /> : <SchoolField />}
+      {teacher ? <>
+        <SchoolField label="School, college or university where you teach" hint={teacherSchoolHint} />
+        <TeachingFields />
+      </> : <><StudentCurriculumFields /><SchoolField /></>}
       {!teacher && <ParentDetailFields />}
       <div className="grid gap-5 sm:grid-cols-2"><AuthField label="Password" name="password" type="password" autoComplete="new-password" /><AuthField label="Confirm password" name="confirmPassword" type="password" autoComplete="new-password" /></div>
       <p className="-mt-2 text-xs leading-5 text-[#60708a]">Use 12–72 characters with uppercase, lowercase, a number and a symbol.</p>

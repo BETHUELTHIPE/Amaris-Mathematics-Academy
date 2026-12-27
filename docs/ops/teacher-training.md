@@ -11,7 +11,7 @@ A teacher is a `StudentRecord` with `is_teacher` ticked. It is set once, when th
 | | Student | Teacher |
 | --- | --- | --- |
 | Number | STU-2026-00001 | TCH-2026-00001 |
-| Grade or level | Set once, moves up each January | Changes at any time under Learning profile |
+| Grade or level | Set once, moves up each January | Every class they teach, one tap to change |
 | Courses | Own grade | Any grade |
 | Parent or guardian | Required under 18 | Never asked, no progress reports |
 | Admin register | Registered students | School teachers in training |
@@ -26,7 +26,16 @@ only, opens after a verified payment, and answers only from approved material.
 - Someone with a sign-in but no student record, such as that teacher, gives only the missing details.
 - Emails to tutors and the tutor dashboard say when a booking is from a teacher.
 
+## School, grades and subjects
+
+The form asks for the school (from the list, or typed), every grade or level they teach, and their subjects.
+They change these under Learning profile. The dashboard, AI Tutor, library and past papers show the classes as buttons,
+and the one they tap is their `curriculum` and `academic_level`. `teaching_grades` and `teaching_subjects` hold the
+words that staff read; `backend/content/teaching.py` checks them. The admin register and its Excel file list the school,
+subjects and grades. A tutor sees the subjects and grades with a booking, and never the school's name; Amaris staff get
+all three in the booking email.
+
 ## Release
 
-Migration `0074` adds one column with a default and no table. The website and the jobs both need the new image.
+Migration `0074` adds three columns with defaults and no table. The website and the jobs both need the new image.
 `frontend/e2e/school_teachers.py` follows a made-up teacher in a browser.

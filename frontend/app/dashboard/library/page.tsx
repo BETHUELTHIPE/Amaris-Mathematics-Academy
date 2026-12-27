@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { Suspense } from "react";
 import { requireVerifiedStudent } from "@/lib/auth";
-import { getStudentCurriculum, isSchoolTeacher } from "@/lib/student-api";
+import { getStudentCurriculum, getTeaching } from "@/lib/student-api";
 import { StudentCurriculumContext } from "@/components/site/student-curriculum-context";
 import { getLibrary, type LibraryPage } from "@/lib/library-api";
 import { StudentDashboardShell } from "@/components/site/student-dashboard-shell";
@@ -36,9 +36,9 @@ async function StudentLibraryContent({ query }: { query: LibraryQuery }) {
 
 export default async function StudentLibraryPage({ searchParams }: { searchParams: Promise<LibraryQuery> }) {
   await requireVerifiedStudent("/dashboard/library");
-  const [query, scope, teacher] = await Promise.all([searchParams, getStudentCurriculum().catch(() => undefined), isSchoolTeacher()]);
+  const [query, scope, teaching] = await Promise.all([searchParams, getStudentCurriculum().catch(() => undefined), getTeaching()]);
   return <StudentDashboardShell active="library" title="Library" description="Find textbooks, past exam papers, memorandums and study documents.">
-    <StudentCurriculumContext scope={scope} teacher={teacher} />
+    <StudentCurriculumContext scope={scope} teaching={teaching} page="/dashboard/library" />
     {scope && <div className="space-y-6"><CurriculumTextbookShelf scope={scope} /><Suspense fallback={<LibrarySkeleton />}>
       <StudentLibraryContent query={query} />
     </Suspense>

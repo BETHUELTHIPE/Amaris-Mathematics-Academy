@@ -16,7 +16,7 @@ const points = [
   "Request videos on the topics you teach",
   "Book live sessions with a tutor, any day and any time",
   "Work with the AI Tutor from your own dashboard",
-  "Change the grade or level whenever you need to",
+  "Switch between your classes with one tap",
 ];
 
 export default async function TeacherRegisterPage({ searchParams }: { searchParams: Promise<{ error?: string } & Partial<LocationValues>> }) {

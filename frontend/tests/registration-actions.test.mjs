@@ -251,18 +251,32 @@ test("a student under 18 names a parent who is not themselves, and an adult may"
   assert.equal(state.signup.options.data.parent_email, "");
 });
 
-test("a school teacher registers without a parent, in any programme but adult learning", async () => {
-  const teacher = changes => registration({ accountType: "teacher", adult: "", parentName: "", parentEmail: "", ...changes });
-  for (const [curriculum, academicLevel] of [["caps", "Grade 8"], ["ieb", "Grade 12"], ["ncv", "NCV Level 4"], ["university", "University"]]) {
-    assert.equal((await redirectUrl(registerAction, teacher({ curriculum, academicLevel }))).pathname, "/verify-email");
-    const { account_type, is_adult, parent_email, academic_level } = state.signup.options.data;
-    assert.deepEqual([account_type, is_adult, parent_email, academic_level], ["teacher", true, "", academicLevel]);
-  }
-  for (const changes of [{ curriculum: "adult", academicLevel: "Adult learner" }, { mobile: "" }, { country: "" }]) {
+test("a school teacher registers with a school, grades and subjects, and without a parent", async () => {
+  const teacher = ({ grades = ["caps:Grade 8"], subjects = ["Mathematics"], ...changes } = {}) => {
+    const form = registration({ accountType: "teacher", adult: "", parentName: "", parentEmail: "", ...changes });
+    form.delete("curriculum");
+    form.delete("academicLevel");
+    grades.forEach(grade => form.append("teachingGrade", grade));
+    subjects.forEach(subject => form.append("teachingSubject", subject));
+    return form;
+  };
+  const form = teacher({ grades: ["university:University", "ncv:NCV Level 4", "ieb:Grade 12"], otherSubjects: " Life  Sciences, mathematics," });
+  assert.equal((await redirectUrl(registerAction, form)).pathname, "/verify-email");
+  const { account_type, is_adult, parent_email, curriculum, academic_level, teaching_grades, teaching_subjects } = state.signup.options.data;
+  assert.deepEqual([account_type, is_adult, parent_email], ["teacher", true, ""]);
+  assert.deepEqual([curriculum, academic_level], ["ieb", "Grade 12"], "they start in the first class they ticked");
+  assert.deepEqual(teaching_grades, ["ieb:Grade 12", "ncv:NCV Level 4", "university:University"]);
+  assert.deepEqual(teaching_subjects, ["Mathematics", "Life Sciences"]);
+  for (const [changes, message] of [
+    [{ grades: [] }, /grade or level that you teach/], [{ grades: ["adult:Adult learner"] }, /grade or level that you teach/],
+    [{ subjects: [] }, /subject that you teach/], [{ otherSubjects: "x" }, /each subject/],
+    [{ otherSubjects: "Aa,Bb,Cc,Dd,Ee,Ff,Gg,Hh" }, /at most 8/],
+    [{ institution: "" }, /school/], [{ mobile: "" }, /cell number/], [{ country: "" }, /./],
+  ]) {
     state.signup = undefined;
     const url = await redirectUrl(registerAction, teacher(changes));
     assert.equal(url.pathname, "/teachers/register");
-    assert.ok(url.searchParams.get("error"));
+    assert.match(url.searchParams.get("error"), message);
     assert.equal(state.signup, undefined);
   }
 });

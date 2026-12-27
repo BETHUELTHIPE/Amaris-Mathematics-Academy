@@ -22,6 +22,7 @@ from .services.parent_contacts import parent_details_complete, save_registered_p
 from .services.registration import register_student
 from .services.school_uploads import reserved_number
 from .student_curriculum import pin_scope, valid_scope
+from .teaching import registered_teaching
 
 GITHUB_OIDC_ISSUER = "https://token.actions.githubusercontent.com"
 GITHUB_OIDC_JWKS = "https://token.actions.githubusercontent.com/.well-known/jwks"
@@ -359,6 +360,7 @@ class SupabaseStudentAuthentication(BaseAuthentication):
                             "school": school,
                             "student_number": number,
                             "is_teacher": teacher,
+                            **(registered_teaching(payload["user_metadata"]) if teacher else {}),
                             **contact,
                         },
                     )

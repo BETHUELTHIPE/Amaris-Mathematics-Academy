@@ -5,8 +5,8 @@ import { z } from "zod";
 import { requireVerifiedAccount, safeRelativePath } from "@/lib/auth";
 import { parseLocation } from "@/lib/location-server";
 import { getStudentCurriculum, saveStudentCurriculum } from "@/lib/student-api";
-import { offeredCurriculum, studentCurriculum, teacherCurriculum } from "@/lib/student-curriculum";
-import { missingRegistrationDetails, parentDetailsFromForm, registeredBookingName, registrationDetails, schoolCode, teacherParentDetails } from "@/lib/student-registration";
+import { offeredCurriculum, studentCurriculum } from "@/lib/student-curriculum";
+import { missingRegistrationDetails, parentDetailsFromForm, registeredBookingName, registrationDetails, schoolCode, teacherParentDetails, teachingFromForm } from "@/lib/student-registration";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 
 const actualName = (value: z.ZodString) => value
@@ -37,7 +37,7 @@ export async function completeStudentProfile(form: FormData): Promise<never> {
   const parsed = nameSchema.safeParse({ firstName: form.get("firstName"), lastName: form.get("lastName") });
   if (!parsed.success) return rejected(parsed.error.issues[0].message);
   const { firstName, lastName } = parsed.data;
-  const details: Record<string, string | boolean> = { first_name: firstName, last_name: lastName };
+  const details: Record<string, string | boolean | string[]> = { first_name: firstName, last_name: lastName };
   if (!registeredBookingName(details)) return rejected("Enter your actual name. A generic name cannot be used.");
 
   for (const field of ["mobile", "institution"] as const) {
@@ -54,10 +54,13 @@ export async function completeStudentProfile(form: FormData): Promise<never> {
   }
   if (missing.has("curriculum")) {
     // A grade the academy already saved is kept. Only staff can change it.
-    const scope = savedCurriculum
-      ?? (teacher ? teacherCurriculum : offeredCurriculum)(form.get("curriculum"), form.get("academicLevel"));
+    const teaching = teacher ? teachingFromForm(form) : null;
+    if (teaching && "error" in teaching) return rejected(teaching.error);
+    // A teacher starts in the first class they ticked.
+    const scope = savedCurriculum ?? teaching?.first ?? offeredCurriculum(form.get("curriculum"), form.get("academicLevel"));
     if (!scope) return rejected("Choose a curriculum and a grade or level that belongs to it.");
     Object.assign(details, scope);
+    if (teaching) Object.assign(details, { teaching_grades: teaching.grades, teaching_subjects: teaching.subjects });
   }
   if (teacher) details.account_type = "teacher";
   if (missing.has("parent")) {

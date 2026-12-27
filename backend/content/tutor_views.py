@@ -38,6 +38,7 @@ from .models import LIVE_CLASS_MAX_HOURS, LiveClassBooking, TutorApplication, Tu
 from .services.live_class_recordings import can_upload, watchable_recordings
 from .services.live_classes import LIVE_CLASS_PRICE, price_for_live_class_slot
 from .services.zoom_links import can_change_zoom_link, zoom_link_problem
+from .teaching import teacher_note
 
 TUTOR_GROUP = "Tutors"
 RESERVED_STATUSES = (
@@ -186,6 +187,7 @@ class TutorBookingResponseSerializer(serializers.Serializer):
     answer_due = serializers.DateTimeField(allow_null=True)
     student_first_name = serializers.CharField(allow_blank=True)
     school_teacher = serializers.BooleanField()
+    teacher_note = serializers.CharField(allow_blank=True)
     decline_reason = serializers.CharField(allow_blank=True)
     recordings = ClassRecordingSerializer(many=True)
     recording_upload = serializers.BooleanField()
@@ -581,6 +583,7 @@ class TutorDashboardView(TutorOnlyAPIView):
                     "answer_due": booking.hold_expires_at if waiting else None,
                     "student_first_name": booking.student.first_name if waiting else "",
                     "school_teacher": booking.student.is_teacher and (waiting or paid),
+                    "teacher_note": teacher_note(booking.student) if waiting or paid else "",
                     "decline_reason": booking.decline_reason,
                     "recordings": recording_rows(booking.watchable) if paid else [],
                     "recording_upload": can_upload(booking, now),

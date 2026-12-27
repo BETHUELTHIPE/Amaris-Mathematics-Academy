@@ -51,6 +51,15 @@ def record_booking_event(booking: LiveClassBooking, event: str) -> BookingAdminE
         f"Name: {student_name}",
         f"Email: {student.email}",
         f"Mobile: {student.mobile or 'Not provided'}",
+        *(
+            [
+                f"School: {student.institution or 'Not provided'}",
+                f"Teaches: {student.teaching_subjects or 'Not provided'}",
+                f"Grades: {student.teaching_grades or 'Not provided'}",
+            ]
+            if student.is_teacher
+            else []
+        ),
         "",
         "TUTOR",
         f"Name: {tutor}",

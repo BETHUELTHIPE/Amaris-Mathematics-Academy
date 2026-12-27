@@ -12,6 +12,7 @@ from .school_list import school_search_text
 from .services.announcement_storage import announcement_files
 from .services.course_media import course_files
 from .student_curriculum import CURRICULUM_CHOICES, valid_scope
+from .teaching import unknown_grades
 
 
 class TimeStampedModel(models.Model):
@@ -606,6 +607,16 @@ class StudentRecord(TimeStampedModel):
         db_default=False,
         help_text="Uses everything a student uses, and may change the grade or level at any time.",
     )
+    # Only for a school teacher: what they teach, in words, with commas. See teaching.py.
+    teaching_grades = models.CharField(
+        "teaches grades",
+        max_length=300,
+        blank=True,
+        default="",
+        db_default="",
+        help_text="CAPS Grade 10, NC(V) Level 2",
+    )
+    teaching_subjects = models.CharField("teaches subjects", max_length=400, blank=True, default="", db_default="")
 
     class Meta:
         ordering = ["last_name", "first_name"]
@@ -628,6 +639,8 @@ class StudentRecord(TimeStampedModel):
         super().clean()
         if self.curriculum and not valid_scope(self.curriculum, self.academic_level):
             raise ValidationError({"academic_level": "Select a level for this curriculum."})
+        if unknown := unknown_grades(self.teaching_grades):
+            raise ValidationError({"teaching_grades": f"Not a grade we know: {', '.join(unknown)}"})
 
     def __str__(self) -> str:
         name = f"{self.first_name} {self.last_name} ({self.email})"

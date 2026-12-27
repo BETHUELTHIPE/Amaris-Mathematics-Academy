@@ -22,9 +22,9 @@ const programmes = [
   ["University", "First year to honours"],
 ];
 const steps = [
-  "Register with your details and the school, college or university where you teach.",
+  "Register with your school, the grades you teach and your subjects.",
   "Verify your email address. Your dashboard opens and we email you your teacher number.",
-  "Choose a grade or level and start. Change it whenever you prepare for another class.",
+  "Your classes are waiting on your dashboard. Tap one, and the AI Tutor, library and past papers follow.",
 ];
 
 export default function TeachersPage() {

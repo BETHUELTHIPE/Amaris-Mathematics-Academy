@@ -38,6 +38,16 @@ export function teacherCurriculum(curriculum: unknown, academic_level: unknown):
   return scope && scope.curriculum !== "adult" ? scope : null;
 }
 
+/** One grade or level a teacher teaches, such as "caps:Grade 10". backend/content/teaching.py knows the same ones. */
+export type ClassKey = `${Curriculum}:${string}`;
+export const classKey = (scope: StudentCurriculum): ClassKey => `${scope.curriculum}:${scope.academic_level}`;
+
+export function classScope(key: unknown): StudentCurriculum | null {
+  if (typeof key !== "string") return null;
+  const split = key.indexOf(":");
+  return teacherCurriculum(key.slice(0, split), key.slice(split + 1));
+}
+
 export function studentCurriculum(curriculum: unknown, academic_level: unknown): StudentCurriculum | null {
   if (typeof curriculum !== "string" || !Object.hasOwn(curriculumLevels, curriculum) ||
       typeof academic_level !== "string" || !curriculumLevels[curriculum as Curriculum].includes(academic_level)) return null;

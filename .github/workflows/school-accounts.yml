@@ -10,7 +10,10 @@ on:
       - frontend/app/teachers/**
       - frontend/app/account/complete-profile/**
       - frontend/app/dashboard/learning-profile/**
+      - backend/content/teaching.py
       - frontend/components/site/registration-form.tsx
+      - frontend/components/site/student-curriculum-context.tsx
+      - frontend/components/site/teaching-fields.tsx
       - backend/content/school_account_*.py
       - backend/content/services/school_*.py
       - frontend/app/school/**

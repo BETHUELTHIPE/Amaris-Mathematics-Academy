@@ -59,6 +59,7 @@ from .student_curriculum import (
     student_scope,
     valid_scope,
 )
+from .teaching import GRADES, LONGEST_SUBJECT, MOST_SUBJECTS, clean_grades, clean_subjects, save_teaching, teaching
 
 
 class CheckoutRequestSerializer(serializers.Serializer):
@@ -117,12 +118,47 @@ class StudentAPIView(APIView):
 class StudentNumberSerializer(serializers.Serializer):
     student_number = serializers.CharField(allow_null=True)
     is_teacher = serializers.BooleanField()
+    teaching = serializers.DictField(allow_null=True)
 
 
 class StudentNumberView(StudentAPIView):
     @extend_schema(responses=StudentNumberSerializer)
     def get(self, request):
-        return Response({"student_number": self.student.student_number, "is_teacher": self.student.is_teacher})
+        return Response(
+            {
+                "student_number": self.student.student_number,
+                "is_teacher": self.student.is_teacher,
+                "teaching": teaching(self.student) if self.student.is_teacher else None,
+            }
+        )
+
+
+class TeachingSerializer(serializers.Serializer):
+    grades = serializers.ListField(child=serializers.CharField(max_length=40), max_length=len(GRADES))
+    subjects = serializers.ListField(child=serializers.CharField(max_length=LONGEST_SUBJECT), max_length=MOST_SUBJECTS)
+
+    def validate_grades(self, grades):
+        if not clean_grades(grades):
+            raise serializers.ValidationError("Choose the grades or levels you teach.")
+        return grades
+
+    def validate_subjects(self, subjects):
+        if not clean_subjects(subjects):
+            raise serializers.ValidationError("Give the subjects you teach.")
+        return subjects
+
+
+class TeachingView(StudentAPIView):
+    """A school teacher in training changes the grades and subjects they teach."""
+
+    @extend_schema(request=TeachingSerializer, responses=TeachingSerializer)
+    def post(self, request):
+        if not self.student.is_teacher:
+            raise PermissionDenied("Only a school teacher can do this.")
+        serializer = TeachingSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        save_teaching(self.student, **serializer.validated_data)
+        return Response(teaching(self.student))
 
 
 class StudentCurriculumSerializer(serializers.Serializer):

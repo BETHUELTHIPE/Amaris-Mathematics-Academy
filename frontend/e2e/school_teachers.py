@@ -20,6 +20,8 @@ from django.utils import timezone
 from content.models import LiveClassBooking, StudentRecord
 teacher = StudentRecord.objects.get(email="thandi@example.test")
 assert teacher.is_teacher and teacher.is_adult and teacher.student_number.startswith("TCH-")
+assert teacher.teaching_grades == "IEB Grade 12, NC(V) Level 3, University"
+assert teacher.teaching_subjects == "Mathematics, Mathematical Literacy, Physical Sciences, Accounting"
 assert LiveClassBooking.objects.get().student == teacher
 LiveClassBooking.objects.update(status="confirmed", paid_at=timezone.now(), gateway_verified_at=timezone.now())
 """
@@ -41,9 +43,10 @@ class RegistrationServer(school.SignInServer):
         return self.respond(fixture.SESSIONS[who])
 
 
-def choose(page, curriculum, level):
-    page.locator('[name="curriculum"]').select_option(curriculum)
-    page.locator('[name="academicLevel"]').select_option(level)
+def teaches(page, grades, subjects):
+    for name, values in (("teachingGrade", grades), ("teachingSubject", subjects)):
+        for value in values:
+            page.locator(f'[name="{name}"][value="{value}"]').check()
 
 
 def register(page):
@@ -60,9 +63,14 @@ def register(page):
         page.locator(f'[name="{name}"]').fill(value)
     page.locator('[name="province"]').select_option("Gauteng")
     page.locator('[name="city"]').select_option("Pretoria")
-    expect(page.locator('[name="curriculum"] option[value="adult"], [name="adult"], [name="parentName"]')).to_have_count(0)
-    choose(page, "caps", "Grade 10")
+    expect(page.locator('[name="curriculum"], [name="adult"], [name="parentName"], [value^="adult"]')).to_have_count(0)
     page.locator('[name="terms"]').check()
+    page.get_by_role("button", name="Create teacher account").click()
+    message = page.locator('[name="teachingGrade"]').first.evaluate("box => box.validationMessage")
+    assert message == "Choose at least one grade or level that you teach.", message
+    teaches(page, ("caps:Grade 10", "ieb:Grade 12", "ncv:NCV Level 3"), ("Mathematics", "Physical Sciences"))
+    page.locator('[name="otherSubjects"]').fill("Accounting")
+    school.picture(page, "register-filled-phone")
     page.get_by_role("button", name="Create teacher account").click()
     page.wait_for_url("**/verify-email**")
     page.locator('[name="token"]').fill("123456")
@@ -91,21 +99,34 @@ def journey(browser, django, mailbox):
     register(page)
     expect(page.get_by_text("Teacher workspace", exact=True)).to_be_visible()
     expect(page.get_by_text(re.compile(r"^TCH-\d{4}-\d{5}$"))).to_be_visible()
-    expect(page.get_by_text("You are training in CAPS · Grade 10.")).to_be_visible()
+    expect(page.get_by_text("Mathematics, Physical Sciences, Accounting at Made-up High School")).to_be_visible()
+    expect(page.get_by_text("You are preparing for CAPS · Grade 10.")).to_be_visible()
     for name in ("Book a live session", "Request a training video", "Open the AI Tutor"):
         expect(page.get_by_role("link", name=name)).to_be_visible()
     fixture.layout_fits(page)
     school.picture(page, "dashboard-phone")
 
-    # A teacher works in one grade and changes to any other, as often as they like.
-    for curriculum, level, shown in (("ncv", "NCV Level 3", "NC(V) · NCV Level 3"), ("university", "University", "University"),
-                                     ("ieb", "Grade 12", "IEB · Grade 12")):
-        page.get_by_role("link", name="Change grade or level").click()
-        expect(page.get_by_role("button", name="Change grade or level")).to_be_visible()
-        choose(page, curriculum, level)
-        page.get_by_role("button", name="Change grade or level").click()
-        page.wait_for_url("**/dashboard")
-        expect(page.get_by_text(f"You are training in {shown}.")).to_be_visible()
+    # One tap moves to another class, on the page they are on.
+    for path, shown in (("/dashboard", "NC(V) · NCV Level 3"), ("/dashboard/exam-papers", "CAPS · Grade 10")):
+        page.goto(ORIGIN + path)
+        page.get_by_role("button", name=shown).click()
+        expect(page.get_by_text(f"You are preparing for {shown}.")).to_be_visible()
+        assert page.url == ORIGIN + path, page.url
+
+    # They change what they teach, and leave the class they were in.
+    page.get_by_role("link", name="Change what you teach").click()
+    expect(page.locator('[name="teachingGrade"]:checked')).to_have_count(3)
+    expect(page.locator('[name="otherSubjects"]')).to_have_value("Accounting")
+    page.locator('[value="caps:Grade 10"]').uncheck()
+    teaches(page, ("university:University",), ("Mathematical Literacy",))
+    page.get_by_role("button", name="Save grades and subjects").click()
+    expect(page.get_by_text("Your grades and subjects are saved.")).to_be_visible()
+    fixture.layout_fits(page)
+    school.picture(page, "what-you-teach-phone")
+    page.goto(ORIGIN + "/dashboard")
+    expect(page.get_by_text("You are preparing for IEB · Grade 12.")).to_be_visible()
+    expect(page.get_by_role("button", name="University")).to_be_visible()
+    expect(page.get_by_role("button", name="CAPS · Grade 10")).to_have_count(0)
     fixture.layout_fits(page)
 
     # Nobody gets reports about a teacher.
@@ -129,14 +150,14 @@ def journey(browser, django, mailbox):
     django(PAID)
     page.set_viewport_size({"width": 1280, "height": 900})
     page.goto(ORIGIN + "/dashboard/ai-math-tutor")
-    expect(page.get_by_text("You are training in IEB · Grade 12.")).to_be_visible()
+    expect(page.get_by_text("You are preparing for IEB · Grade 12.")).to_be_visible()
     expect(page.get_by_role("heading", name="Opens after your first payment")).to_have_count(0)
     expect(page.get_by_role("heading", name="Tutor unavailable")).to_have_count(0)
     school.picture(page, "ai-tutor-computer")
     page.goto(ORIGIN + "/dashboard")
     school.picture(page, "dashboard-computer")
     page.goto(ORIGIN + "/dashboard/learning-profile")
-    school.picture(page, "change-grade-computer")
+    school.picture(page, "what-you-teach-computer")
     context.close()
 
     # Someone who already has a sign-in, such as a teacher on a school account, gives only what is missing.
@@ -149,7 +170,7 @@ def journey(browser, django, mailbox):
     page.locator('[name="mobile"]').fill("071 000 0000")
     page.locator('[name="province"]').select_option("Gauteng")
     page.locator('[name="city"]').select_option("Pretoria")
-    choose(page, "ncv", "NCV Level 2")
+    teaches(page, ("ncv:NCV Level 2",), ("Mathematics",))
     page.locator('[name="institution"]').fill("Made-up College")
     page.locator('[name="terms"]').check()
     page.get_by_role("button", name="Save and continue").click()
@@ -162,9 +183,9 @@ def journey(browser, django, mailbox):
     page.goto(ORIGIN + "/dashboard")
     expect(page.get_by_text("Student workspace", exact=True)).to_be_visible()
     expect(page.get_by_text("Your learning profile:")).to_be_visible()
-    expect(page.get_by_role("link", name="Change grade or level")).to_have_count(0)
+    expect(page.get_by_role("link", name="Change what you teach")).to_have_count(0)
     page.goto(ORIGIN + "/dashboard/learning-profile")
-    expect(page.get_by_role("button", name="Change grade or level")).to_have_count(0)
+    expect(page.get_by_role("button", name="Save grades and subjects")).to_have_count(0)
     context.close()
     print("SCHOOL_TEACHERS_PASSED", flush=True)
 
