@@ -27,6 +27,18 @@ class TutorScopeAdminTests(TestCase):
         self.assertNotContains(page, "Grade 7")
         self.assertNotContains(page, 'name="level"')
 
+    def test_the_form_lists_only_active_tutors_and_says_how_to_add_one(self):
+        users = get_user_model().objects
+        users.create_user("learner", "learner@example.test")
+        left = users.create_user("left", "left@example.test", is_active=False)
+        left.groups.add(*self.tutor.groups.all())
+        page = self.client.get(self.add, secure=True)
+        self.assertEqual(list(page.context["adminform"].form.fields["tutor"].queryset), [self.tutor])
+        self.assertContains(page, "ann@example.test")
+        self.assertNotContains(page, "learner@example.test")
+        self.assertContains(page, reverse("admin:auth_user_changelist"))
+        self.assertContains(page, "put them in the Tutors group")
+
     def test_several_grades_are_saved_at_once_and_a_stopped_one_starts_again(self):
         TutorTeachingScope.objects.create(tutor=self.tutor, curriculum="caps", level="Grade 10", active=False)
         self.assertEqual(self.save("caps:Grade 10", "ieb:Grade 11", "ncv:NCV Level 2").status_code, 302)
@@ -37,7 +49,7 @@ class TutorScopeAdminTests(TestCase):
 
     def test_wrong_choices_save_nothing(self):
         learner = get_user_model().objects.create_user("learner")
-        self.assertContains(self.save("caps:Grade 10", tutor=learner), "Choose an active member of the Tutors group.")
+        self.assertContains(self.save("caps:Grade 10", tutor=learner), "Select a valid choice.")
         self.assertEqual(self.save().status_code, 200)
         self.assertEqual(self.save("caps:NCV Level 2").status_code, 200)
         self.assertEqual(self.found(), set())

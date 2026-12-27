@@ -2,8 +2,11 @@
 
 from django import forms
 from django.contrib import admin
+from django.urls import reverse
+from django.utils.html import format_html
 
 from .models import TutorTeachingScope
+from .services.registration import approved_tutors
 from .student_curriculum import COURSE_LEVELS, CURRICULUM_CHOICES, valid_scope
 
 
@@ -17,9 +20,16 @@ GRADES = [
 ]
 
 
+class TutorChoiceField(forms.ModelChoiceField):
+    def label_from_instance(self, tutor):
+        name = tutor.get_full_name().strip()
+        return f"{name} ({tutor.email or tutor.get_username()})" if name else tutor.email or tutor.get_username()
+
+
 class NewScopesForm(forms.ModelForm):
     """One tutor and all their grades at once. Each grade is saved as its own entry."""
 
+    tutor = TutorChoiceField(queryset=None)
     grades = forms.MultipleChoiceField(
         choices=GRADES,
         widget=forms.CheckboxSelectMultiple,
@@ -32,6 +42,13 @@ class NewScopesForm(forms.ModelForm):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        self.fields["tutor"].queryset = approved_tutors().order_by("first_name", "last_name", "email").distinct()
+        self.fields["tutor"].help_text = format_html(
+            "Only active tutors are listed. Is someone missing? Open or add them under "
+            '<a href="{}">Staff access, Users</a>, fill in their name and email address, keep Active ticked and put '
+            "them in the Tutors group. Approving an application does not do this.",
+            reverse("admin:auth_user_changelist"),
+        )
         # Without a ticked grade, the model's own check would complain about a box that this form does not have.
         self.instance.curriculum, self.instance.level = "caps", COURSE_LEVELS[0]
 
@@ -47,7 +64,6 @@ class TutorTeachingScopeAdmin(admin.ModelAdmin):
     list_display = ("tutor", "curriculum", "level", "active", "updated_at")
     list_filter = ("curriculum", "active")
     list_select_related = ("tutor",)
-    autocomplete_fields = ("tutor",)
     search_fields = ("tutor__email", "tutor__username", "tutor__first_name", "tutor__last_name", "level")
 
     def get_form(self, request, obj=None, change=False, **kwargs):
