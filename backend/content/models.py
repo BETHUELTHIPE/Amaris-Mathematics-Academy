@@ -55,6 +55,12 @@ class SiteSettings(TimeStampedModel):
     default_meta_title = models.CharField(max_length=70, blank=True)
     default_meta_description = models.CharField(max_length=170, blank=True)
     maintenance_mode = models.BooleanField(default=False)
+    school_learners_per_tutor = models.PositiveSmallIntegerField(
+        "learners for each tutor of a school",
+        default=40,
+        validators=[MinValueValidator(1)],
+        help_text="With 40, a grade with 1 to 40 learners at a school gets one tutor, and 41 to 80 learners get two.",
+    )
 
     class Meta:
         verbose_name_plural = "Site settings"

@@ -717,6 +717,11 @@ CELERY_BEAT_SCHEDULE = {
         "schedule": 30.0,
         "options": {"queue": "notifications"},
     },
+    "assign-school-tutors": {
+        "task": "content.school_account_tasks.assign_school_tutors",
+        "schedule": 300.0,
+        "options": {"queue": "notifications"},
+    },
     "deliver-school-emails": {
         "task": "content.school_account_tasks.deliver_school_emails",
         "schedule": 60.0,

@@ -35,6 +35,7 @@ class AdminRegistrationTests(TestCase):
             "DirectUpload",
             "StudentActivity",
             "StudentPastGrade",  # Shown inside the student's own record.
+            "SchoolTutor",  # Shown on the school's account. The website chooses them.
             "SchoolLearner",  # Only counted, on the school's account. Learners' answers are theirs to change.
             "SchoolStaff",  # Shown inside the school's account.
             "StudentPageView",  # Shown to super admins on the live activity page.

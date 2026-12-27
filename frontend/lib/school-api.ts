@@ -123,6 +123,7 @@ export function learnerQuery(params: { q?: string; level?: string; status?: stri
 
 export const getLearners = (query: URLSearchParams) => read<LearnersPage>(`learners/?${query}`);
 export const getLearner = (id: string) => read<LearnerDetail>(`learners/${id}/`);
+export const getTutors = () => read<{ grade: string; tutors: { name: string; number: string }[] }[]>("tutors/");
 export const getPeople = () => read<SchoolPerson[]>("staff/");
 
 export async function addLearners(learners: TypedLearner[]) {

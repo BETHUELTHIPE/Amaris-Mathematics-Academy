@@ -5,6 +5,7 @@ import secrets
 from django.db import models
 
 from .models import School, StudentRecord, TimeStampedModel
+from .tutor_record_models import TutorRecord
 
 # No letters or digits that are easily mistaken for each other, because learners copy the code from a board.
 CODE_LETTERS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
@@ -32,6 +33,9 @@ class SchoolAccount(TimeStampedModel):
     phone = models.CharField("school's telephone", max_length=30)
     join_code = models.CharField(max_length=12, unique=True, default=new_join_code, editable=False)
     decided_at = models.DateTimeField("answered", blank=True, null=True, editable=False)
+    # Set while the school has not been told of a change to its tutors.
+    tutors_changed_at = models.DateTimeField(blank=True, null=True, editable=False)
+    tutors_emailed_at = models.DateTimeField(blank=True, null=True, editable=False)
 
     class Meta:
         ordering = ["-created_at", "-pk"]
@@ -117,3 +121,24 @@ class SchoolLearner(TimeStampedModel):
 
     def __str__(self) -> str:
         return self.name or self.email
+
+
+class SchoolTutor(models.Model):
+    """A registered tutor whom the website assigned to one grade of a school."""
+
+    account = models.ForeignKey(SchoolAccount, related_name="tutors", on_delete=models.CASCADE)
+    tutor = models.ForeignKey(TutorRecord, related_name="schools", on_delete=models.CASCADE)
+    curriculum = models.CharField(max_length=16)
+    level = models.CharField("grade or level", max_length=100)
+    assigned_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["tutor__name", "pk"]
+        verbose_name = "tutor of a school"
+        verbose_name_plural = "tutors of schools"
+        constraints = [
+            models.UniqueConstraint(fields=("account", "curriculum", "level", "tutor"), name="school_tutor_unique")
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.tutor} • {self.level}"

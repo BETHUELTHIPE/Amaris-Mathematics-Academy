@@ -65,6 +65,24 @@ for n, full in enumerate(names):
 """
 
 
+TUTORS = r"""
+from django.contrib.auth import get_user_model
+from django.contrib.auth.models import Group
+from content.models import TutorTeachingScope
+from content.payment_models import StudentAlert
+from content.school_account_tasks import assign_school_tutors
+from content.services.registration import update_register
+tutors, _ = Group.objects.get_or_create(name="Tutors")
+people = {"tutor": ("Naledi", "Tutor", 10, 11), "second": ("Sizwe", "Made-up", 8, 9), "third": ("Aisha", "Fixture", 12)}
+for name, (first, last, *grades) in people.items():
+    user, _ = get_user_model().objects.get_or_create(username=name, defaults={"first_name": first, "last_name": last})
+    tutors.user_set.add(user)
+    for grade in grades:
+        TutorTeachingScope.objects.create(tutor=user, curriculum="caps", level=f"Grade {grade}")
+update_register()
+assign_school_tutors()
+assert StudentAlert.objects.get(key__startswith="school-tutors:").recipient == "head@example.test"
+"""
 SECRET = "synthetic-secret-key"
 PASSWORD = "Made-up-password-1"
 
@@ -147,6 +165,15 @@ def uploads(head, head_context, person, django, mailbox):
     head.goto(ORIGIN + "/school?status=waiting")
     expect(head.get_by_text("Emailed, has not opened the account yet")).to_have_count(4)
     picture(head, "upload-list")
+
+    # The website gives each grade its tutors, and tells the school who they are.
+    django(TUTORS)
+    head.get_by_role("link", name="Tutors", exact=True).click()
+    expect(head.get_by_role("heading", name="Your Amaris tutors")).to_be_visible()
+    expect(head.get_by_text("Naledi Tutor")).to_have_count(2)
+    expect(head.get_by_text("We are still finding a tutor for this grade.").first).to_be_visible()
+    fixture.layout_fits(head)
+    picture(head, "school-tutors")
 
     context, page = person("nobody", 390, 844, signed=False)
     page.goto(link)

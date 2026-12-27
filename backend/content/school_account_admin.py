@@ -1,10 +1,12 @@
 """School accounts in the Amaris admin: check who asks, then approve, refuse or stop."""
 
 from django.contrib import admin, messages
+from django.utils.html import format_html_join
 
 from .register_admin import _count, _day
-from .school_account_models import SchoolAccount, SchoolLearner, SchoolStaff
+from .school_account_models import SchoolAccount, SchoolLearner, SchoolStaff, SchoolTutor
 from .services.school_accounts import SchoolAccountError, approve, refuse
+from .services.school_tutors import grades_of, learners_per_tutor, tutors_by_grade, tutors_wanted
 
 
 class SchoolStaffInline(admin.TabularInline):
@@ -19,7 +21,7 @@ class SchoolStaffInline(admin.TabularInline):
 
 @admin.register(SchoolAccount)
 class SchoolAccountAdmin(admin.ModelAdmin):
-    list_display = ("school", "status", "applicant_name", "phone", "asked", "learners", "sharing", "people")
+    list_display = ("school", "status", "applicant_name", "phone", "asked", "learners", "sharing", "people", "tutors")
     list_filter = ("status", "school__province", "created_at")
     search_fields = ("school__search_text", "school__code", "applicant_name", "applicant_email", "phone")
     list_select_related = ("school",)
@@ -37,6 +39,8 @@ class SchoolAccountAdmin(admin.ModelAdmin):
         "decided_at",
         "learners",
         "sharing",
+        "tutors",
+        "tutors_of_each_grade",
     )
 
     def get_queryset(self, request):
@@ -48,6 +52,7 @@ class SchoolAccountAdmin(admin.ModelAdmin):
                 learner_count=_count(SchoolLearner.objects.all(), "account"),
                 agreed_count=_count(agreed, "account"),
                 staff_count=_count(SchoolStaff.objects.all(), "account"),
+                tutor_count=_count(SchoolTutor.objects.all(), "account"),
             )
         )
 
@@ -76,6 +81,26 @@ class SchoolAccountAdmin(admin.ModelAdmin):
     @admin.display(description="people", ordering="staff_count")
     def people(self, account):
         return account.staff_count
+
+    @admin.display(description="tutor places", ordering="tutor_count")
+    def tutors(self, account):
+        return account.tutor_count
+
+    @admin.display(description="tutors of each grade")
+    def tutors_of_each_grade(self, account):
+        learners, for_one = grades_of([account.pk])[account.pk], learners_per_tutor()
+        rows = (
+            (
+                label,
+                learners[grade],
+                len(tutors),
+                tutors_wanted(learners[grade], for_one),
+                ", ".join(map(str, tutors)) or "No registered tutor has this grade yet.",
+            )
+            for grade, label, tutors in tutors_by_grade(account)
+        )
+        shown = format_html_join("", "<p><strong>{}, learners: {}. Tutors: {} of {}</strong><br>{}</p>", rows)
+        return shown or "No learners yet"
 
     @admin.action(permissions=("change",), description="Approve: I checked that this person works at the school")
     def approve_accounts(self, request, queryset):

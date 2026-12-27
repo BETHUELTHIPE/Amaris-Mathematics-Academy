@@ -22,7 +22,7 @@ from .course_upload import XLSX_TYPE
 from .live_students import student_progress
 from .models import Enrollment, StudentRecord
 from .school_account_models import SchoolAccount, SchoolLearner, SchoolStaff
-from .services import school_accounts, school_uploads
+from .services import school_accounts, school_tutors, school_uploads
 from .services.school_accounts import SchoolAccountError
 from .student_curriculum import COURSE_LEVELS, CURRICULUM_CHOICES
 from .student_page_models import StudentPageView
@@ -540,6 +540,30 @@ class SchoolLearnersExcelView(SchoolAPIView):
         response["Content-Disposition"] = f'attachment; filename="learners-{timezone.localdate()}.xlsx"'
         book.save(response)
         return response
+
+
+class SchoolTutorSerializer(serializers.Serializer):
+    name = serializers.CharField()
+    number = serializers.CharField()
+
+
+class GradeTutorsSerializer(serializers.Serializer):
+    grade = serializers.CharField()
+    tutors = SchoolTutorSerializer(many=True)
+
+
+class SchoolTutorsView(SchoolAPIView):
+    @extend_schema(responses=GradeTutorsSerializer(many=True))
+    def get(self, request):
+        """The Amaris tutors for each grade. A teacher sees those of the teacher's grades."""
+        person = self.person()
+        return Response(
+            [
+                {"grade": label, "tutors": [{"name": t.name, "number": t.tutor_number or ""} for t in tutors]}
+                for (_, level), label, tutors in school_tutors.tutors_by_grade(person.account)
+                if not person.levels or level in person.levels
+            ]
+        )
 
 
 class StaffInputSerializer(serializers.Serializer):

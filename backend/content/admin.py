@@ -110,6 +110,7 @@ class SiteSettingsAdmin(TimeStampedAdmin):
             "Website",
             {"fields": ("footer_description", "default_meta_title", "default_meta_description", "maintenance_mode")},
         ),
+        ("Schools", {"fields": ("school_learners_per_tutor",)}),
         ("Social media", {"fields": ("facebook_url", "instagram_url", "youtube_url")}),
         ("Audit", {"fields": ("created_at", "updated_at"), "classes": ("collapse",)}),
     )
