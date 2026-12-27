@@ -46,3 +46,5 @@ def inside(mode, tag="-", digest="-"):
 
 
 inside(Path(__file__).with_name("mode").read_text().strip())
+time.sleep(75)  # The register's job runs every half minute, then the email goes out.
+inside("look")

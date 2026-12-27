@@ -51,6 +51,25 @@ def is_it(text):
 
 out = {"users": [], "learners": [], "schools": [], "school_staff": []}
 User = get_user_model()
+if MODE == "set":
+    from django.contrib.auth.models import Group
+    from django.db import transaction
+    from content.student_curriculum import COURSE_LEVELS, valid_scope
+
+    student = next(s for s in StudentRecord.objects.all() if is_it(s.email))
+    assert not User.objects.filter(email__iexact=student.email).exists()
+    assert not User.objects.filter(username__iexact=student.email).exists()
+    with transaction.atomic():
+        tutor = User(username=student.email, email=student.email, first_name=student.first_name, last_name=student.last_name)
+        tutor.set_unusable_password()
+        tutor.save()
+        tutor.groups.add(Group.objects.get(name="Tutors"))
+        for c in ("caps", "ieb", "ncv"):
+            for level in COURSE_LEVELS:
+                if valid_scope(c, level):
+                    scope = TutorTeachingScope(tutor=tutor, curriculum=c, level=level)
+                    scope.full_clean()
+                    scope.save()
 for u in User.objects.all():
     by_name, by_email = is_it(u.username), is_it(u.email)
     if by_name or by_email:
@@ -70,5 +89,9 @@ for a in SchoolAccount.objects.all():
 for m in SchoolStaff.objects.all():
     if is_it(m.email):
         out["school_staff"].append(dict(role=m.role, account=str(m.account_id)))
+for r in TutorRecord.objects.all():
+    if is_it(r.email):
+        out["number"] = dict(made=bool(r.tutor_number), left=bool(r.left_at), email_sent=StudentAlert.objects.filter(
+            key=f"tutor-number:{r.pk}").exclude(sent_at=None).exists())
 out["tutors"] = approved_tutors().count()
 print("CHECK " + json.dumps(out, default=str))
