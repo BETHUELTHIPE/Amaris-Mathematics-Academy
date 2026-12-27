@@ -2,8 +2,9 @@
 
 import { redirect } from "next/navigation";
 import { requireVerifiedStudent } from "@/lib/auth";
-import { getStudentCurriculum, saveStudentCurriculum } from "@/lib/student-api";
-import { studentCurriculum } from "@/lib/student-curriculum";
+import { answerNewYear, answerSchool, getStudentCurriculum, saveStudentCurriculum, saveStudentSchool } from "@/lib/student-api";
+import { registrationDetails, schoolCode } from "@/lib/student-registration";
+import { offeredCurriculum } from "@/lib/student-curriculum";
 
 const path = "/dashboard/learning-profile";
 function reject(message: string): never {
@@ -12,7 +13,7 @@ function reject(message: string): never {
 
 export async function selectStudentCurriculum(form: FormData): Promise<never> {
   await requireVerifiedStudent(path);
-  const scope = studentCurriculum(form.get("curriculum"), form.get("academicLevel"));
+  const scope = offeredCurriculum(form.get("curriculum"), form.get("academicLevel"));
   if (!scope) reject("Choose a curriculum and one of its available grades or levels.");
   const existing = await getStudentCurriculum().catch(() => undefined);
   if (existing === undefined) reject("Your profile is temporarily unavailable. Please try again.");
@@ -28,4 +29,31 @@ export async function selectStudentCurriculum(form: FormData): Promise<never> {
   }
   if (!saved) reject("We could not confirm the change. Check the saved profile before retrying.");
   redirect("/dashboard");
+}
+
+/** The grade for the new school year. The student API accepts only this grade or the next one, once a year. */
+export async function chooseNewYearGrade(form: FormData): Promise<never> {
+  await requireVerifiedStudent(path);
+  const saved = await answerNewYear(String(form.get("academicLevel") ?? "")).then(() => true, () => false);
+  if (!saved) reject("We could not confirm your new grade. Check it below before you try again.");
+  redirect("/dashboard");
+}
+
+export async function changeSchool(form: FormData): Promise<never> {
+  await requireVerifiedStudent(path);
+  const name = registrationDetails.institution.safeParse(form.get("institution"));
+  if (!name.success) reject(name.error.issues[0].message);
+  const saved = await saveStudentSchool(name.data, schoolCode(form.get("schoolCode"))).then(() => true, () => false);
+  if (!saved) reject("Your school could not be saved. Please try again.");
+  redirect(`${path}?school=saved`);
+}
+
+/** The student decides whether a school sees their progress. Only their own answer changes it. */
+export async function answerSchoolSharing(form: FormData): Promise<never> {
+  await requireVerifiedStudent(path);
+  const id = Number(form.get("school"));
+  if (!Number.isSafeInteger(id) || id <= 0) reject("Choose a school.");
+  const saved = await answerSchool({ id, agrees: form.get("answer") === "agree" }).then(() => true, () => false);
+  if (!saved) reject("Your answer could not be saved. Please try again.");
+  redirect(`${path}#schools`);
 }

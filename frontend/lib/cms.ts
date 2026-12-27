@@ -218,6 +218,22 @@ export async function getManagedAnnouncements() {
 // cached course would stay on the website after it is unpublished. Ask the CMS
 // each time (it has its own cache), once per page request.
 export const getManagedCourse = cache(async (slug: string): Promise<Course | undefined> => {
-  const course = await cmsFetch<CmsCourse>(`/courses/${encodeURIComponent(slug)}/`, { cache: "no-store" });
-  return course ? mapCourse(course) : courses.find((item) => item.slug === slug);
+  const sample = courses.find((item) => item.slug === slug);
+  if (!cmsBaseUrl) return sample;
+  let failure: unknown;
+  try {
+    const response = await fetch(`${cmsBaseUrl}/courses/${encodeURIComponent(slug)}/`, {
+      headers: { Accept: "application/json" },
+      cache: "no-store",
+      signal: AbortSignal.timeout(4_000),
+    });
+    if (response.ok) return mapCourse((await response.json()) as CmsCourse);
+    if (response.status === 404) return sample;
+    failure = response.status;
+  } catch (error) {
+    failure = error;
+  }
+  if (sample) return sample;
+  // The course may well exist: show "try again", because "not found" would lose a visitor who wants to buy it.
+  throw new Error("The course could not be loaded", { cause: failure });
 });

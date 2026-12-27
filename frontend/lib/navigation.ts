@@ -5,7 +5,7 @@ export type NavigationLink = {
 };
 
 export const navigationGroups = [
-  { id: "learn", label: "Learn", description: "Find your next step", urls: ["/courses", "/ai-software-developer", "/how-it-works", "/pricing", "/book-online-live-class"] },
+  { id: "learn", label: "Learn", description: "Find your next step", urls: ["/courses", "/ai-software-developer", "/how-it-works", "/pricing", "/book-online-live-class", "/schools"] },
   { id: "resources", label: "Resources", description: "Stay informed. Keep learning.", urls: ["/announcements", "/request-a-video"] },
   { id: "academy", label: "Academy", description: "Meet Amaris and get in touch", urls: ["/about", "/tutor/apply", "/contact", "/tutor/login"] },
 ] as const;
@@ -16,6 +16,7 @@ const descriptions: Record<string, string> = {
   "/how-it-works": "See how learning at Amaris works",
   "/pricing": "Plan your learning investment",
   "/book-online-live-class": "Find and book your next live lesson",
+  "/schools": "Accounts for schools to follow their learners",
   "/announcements": "The latest news from the academy",
   "/request-a-video": "Tell us which topic you need help with",
   "/about": "Our purpose, approach and story",
@@ -24,11 +25,15 @@ const descriptions: Record<string, string> = {
   "/tutor/login": "Access your tutor workspace",
 };
 
+/** Always in the menu, unless the admin's own list already has the page. */
+const builtInLinks: NavigationLink[] = [
+  { label: "Amaris for schools", url: "/schools", open_in_new_tab: false },
+  { label: "Tutor portal", url: "/tutor/login", open_in_new_tab: false },
+];
+
 export function groupNavigation(links: NavigationLink[]) {
   const groupedUrls = new Set<string>(navigationGroups.flatMap(group => [...group.urls]));
-  const allLinks = links.some(link => link.url === "/tutor/login")
-    ? links
-    : [...links, { label: "Tutor portal", url: "/tutor/login", open_in_new_tab: false }];
+  const allLinks = [...links, ...builtInLinks.filter(({ url }) => !links.some(link => link.url === url))];
   return {
     featured: links.filter(link => link.url === "/matric-upgrades"),
     groups: navigationGroups.map(group => ({

@@ -98,7 +98,7 @@ function form(firstName="Amara",lastName="Ndlovu"){
 test("a Google student gives every missing detail once, is registered, and returns to the page they wanted",async()=>{
   state.google=true;
   state.metadata={full_name:"Amara Ndlovu"};
-  const all={...complete,academicLevel:complete.academic_level,adult:"no",parentName:complete.parent_name,parentEmail:complete.parent_email,terms:"on",next:"/courses/algebra"};
+  const all={...complete,academicLevel:complete.academic_level,adult:"no",parentName:complete.parent_name,parentEmail:complete.parent_email,terms:"on",schoolCode:"200500013",next:"/courses/algebra"};
   const filled=(changes={})=>{const data=form();for(const [key,value] of Object.entries({...all,...changes}))data.set(key,value);return data;};
   for(const [field,message] of [["mobile",/cell number/],["province",/province/],["city",/city/],["institution",/school/],["curriculum",/curriculum/],["academicLevel",/grade/],["adult",/18 or older/],["parentName",/full name/],["parentEmail",/email address/],["terms",/Terms/]]){
     const refused=await destination(filled({[field]:""}));
@@ -114,7 +114,7 @@ test("a Google student gives every missing detail once, is registered, and retur
   assert.ok(Date.parse(terms_accepted_at)>Date.parse("2026-12-01"));
   const expected={...complete};
   delete expected.terms_accepted_at;
-  assert.deepEqual(saved,{first_name:"Amara",last_name:"Ndlovu",...expected});
+  assert.deepEqual(saved,{first_name:"Amara",last_name:"Ndlovu",school_code:"200500013",...expected});
   assert.deepEqual(state.savedScope,{curriculum:"caps",academic_level:"Grade 12"});
 });
 test("an existing student is asked only for what is missing and keeps the grade the academy saved",async()=>{

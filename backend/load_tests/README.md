@@ -6,15 +6,20 @@ It never sends payment traffic to PayFast. Checkout requests target only the Ama
 
 ## Pre-production acceptance criteria
 
-These limits are release requirements, not targets to relax after a poor result.
+These limits are release requirements, not targets to relax after a poor result. They describe the website, so before each run the suite measures one trip from the generator to the website and raises every time limit by five trips, at most 750 ms. From GitHub's servers to Stockholm that is about 650 ms; beside the website it is about 5 ms. The run's log states it.
 
 | Traffic profile | Users and duration | Maximum failure rate | Overall p95 | Overall p99 |
 |---|---:|---:|---:|---:|
 | Smoke | 5 users, 35 seconds | 1% | 1,000 ms | 2,000 ms |
+| Small | 25, 50, then 100 users, 4 minutes | 1% | 1,000 ms | 2,000 ms |
 | Normal | 20 users, 12 minutes | 1% | 1,000 ms | 2,000 ms |
 | Peak | 100 users, 20 minutes | 2% | 1,500 ms | 3,000 ms |
 | Sudden spike | 20 → 200 users, 5 minutes | 3% | 2,000 ms | 4,000 ms |
 | Degraded dependency | 10 users, 105 seconds | 5% | 3,000 ms | 6,000 ms |
+
+The `limit` profile climbs from 100 to 1,600 users in steps of 45 seconds and stops when pages take twice as long as at the first step. It shows how many visitors a site carries; it has no pass mark.
+
+The `signed_in` profile does the same with 25 to 600 students on their own pages: dashboard, library, orders, notifications, account and learning profile. It signs the staging test account in 20 times, only reads, and ends those sign-ins afterwards. A page with a part that says "temporarily unavailable" counts as failed.
 
 Endpoint p95 limits are stricter where students wait interactively:
 

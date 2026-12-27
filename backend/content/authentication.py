@@ -17,9 +17,10 @@ from jwt.exceptions import PyJWTError
 from rest_framework.authentication import BaseAuthentication, get_authorization_header
 from rest_framework.exceptions import APIException, AuthenticationFailed
 
-from .models import StudentRecord
+from .models import School, StudentRecord
 from .services.parent_contacts import parent_details_complete, save_registered_parent
 from .services.registration import register_student
+from .services.school_uploads import reserved_number
 from .student_curriculum import pin_scope, valid_scope
 
 GITHUB_OIDC_ISSUER = "https://token.actions.githubusercontent.com"
@@ -76,6 +77,15 @@ def _registered_contact(payload: dict) -> dict[str, str]:
         field: " ".join(value.split())[:length] if isinstance(value := metadata.get(field), str) else ""
         for field, length in (("mobile", 30), ("institution", 160))
     }
+
+
+def _registered_school(payload: dict) -> School | None:
+    """The school picked from the list on the registration form."""
+    metadata = payload.get("user_metadata")
+    code = metadata.get("school_code") if isinstance(metadata, dict) else None
+    if not isinstance(code, str) or not code or len(code) > 40:
+        return None
+    return School.objects.filter(code=code, is_active=True).first()
 
 
 def _complete_registered_names(names: tuple[str, str]) -> bool:
@@ -319,22 +329,32 @@ class SupabaseStudentAuthentication(BaseAuthentication):
 
         # Nobody new is registered, numbered or emailed until every detail is there. Students who
         # were registered before this rule keep their access, and the website asks for what is missing.
-        if not registration_complete(payload) and not StudentRecord.objects.filter(supabase_user_id=user_id).exists():
-            raise RegistrationIncomplete()
+        student = StudentRecord.objects.filter(supabase_user_id=user_id).first()
+        if student is None:
+            if not registration_complete(payload):
+                raise RegistrationIncomplete()
+            school = _registered_school(payload)
+            if school:
+                contact["institution"] = school.name
 
         try:
             # The number and its email are saved with the student, so neither can be missed.
             with transaction.atomic():
-                student, created = StudentRecord.objects.get_or_create(
-                    supabase_user_id=user_id,
-                    defaults={
-                        "email": email,
-                        "first_name": first_name or "Student",
-                        "last_name": last_name or "Learner",
-                        **contact,
-                    },
-                )
-                if created:
+                created = False
+                if student is None:
+                    number = reserved_number(email)
+                    student, created = StudentRecord.objects.get_or_create(
+                        supabase_user_id=user_id,
+                        defaults={
+                            "email": email,
+                            "first_name": first_name or "Student",
+                            "last_name": last_name or "Learner",
+                            "school": school,
+                            "student_number": number,
+                            **contact,
+                        },
+                    )
+                if created and not number:  # A school's upload already emailed them their number.
                     register_student(student)
         except (IntegrityError, ValueError) as exc:
             raise AuthenticationFailed("The authenticated account could not be linked to a student profile.") from exc

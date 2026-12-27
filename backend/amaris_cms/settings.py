@@ -149,6 +149,20 @@ if DATABASES["default"]["ENGINE"] == "django.db.backends.postgresql":
         }
     )
 
+    # Every request runs in its own thread, so it cannot reuse a connection that belongs to a thread,
+    # and a new secure connection costs about 50 ms. The web server (gunicorn.conf.py) therefore keeps
+    # a few open for all requests. The staging database accepts 79 in total, and during a release the
+    # old and the new copies run together: 2 releases x 2 copies x 2 workers x 8 = 64 at most.
+    if env_bool("DATABASE_POOL", False):
+        DATABASES["default"]["CONN_MAX_AGE"] = 0  # The pool decides how long a connection lives.
+        DATABASES["default"]["OPTIONS"]["pool"] = {
+            "min_size": 1,
+            "max_size": int(os.getenv("DATABASE_POOL_SIZE", "8")),
+            "timeout": 10,
+            "max_idle": 300,
+            "max_lifetime": 1800,
+        }
+
 configure_celery_history(DATABASES)
 
 CACHES = {
@@ -184,6 +198,8 @@ PUBLIC_SITE_URL = os.getenv("PUBLIC_SITE_URL", "http://localhost:3000").rstrip("
 
 SUPABASE_URL = os.getenv("SUPABASE_URL", "")
 SUPABASE_PUBLISHABLE_KEY = os.getenv("SUPABASE_PUBLISHABLE_KEY", "")
+# Makes sign-ins for learners whose school uploaded them. Only the backend may hold it, never the website's pages.
+SUPABASE_SECRET_KEY = os.getenv("SUPABASE_SECRET_KEY", "")
 SUPABASE_AUTH_TIMEOUT_SECONDS = float(os.getenv("SUPABASE_AUTH_TIMEOUT_SECONDS", "4"))
 SUPABASE_AUTH_CACHE_SECONDS = int(os.getenv("SUPABASE_AUTH_CACHE_SECONDS", "15"))
 
@@ -487,13 +503,18 @@ REST_FRAMEWORK = {
     "DEFAULT_PAGINATION_CLASS": "rest_framework.pagination.PageNumberPagination",
     "PAGE_SIZE": 24,
     "DEFAULT_THROTTLE_CLASSES": [
-        "rest_framework.throttling.AnonRateThrottle",
+        "content.throttles.VisitorThrottle",
         "rest_framework.throttling.UserRateThrottle",
     ],
+    # The gateway adds the visitor's address last. Anything before it could be made up to dodge a limit.
+    "NUM_PROXIES": 1,
+    # Limits for visitors count per internet address, and a whole school often shares one.
     "DEFAULT_THROTTLE_RATES": {
-        "anon": "120/hour",
+        "anon": "600/hour",
+        "public_read": "6000/hour",
         "user": "1000/hour",
-        "enquiries": "5/hour",
+        "enquiries": "60/hour",
+        "enquiries_per_email": "5/hour",
         "public_courses": "6000/hour",
         "assistant": "30/hour",
         "assistant_voice": "300/hour",
@@ -514,6 +535,7 @@ SPECTACULAR_SETTINGS = {
         "UploadProviderEnum": "content.tutor_media_views.UPLOAD_PROVIDERS",
         "RegisteredCurriculumEnum": "content.models.CURRICULUM_CHOICES",
         "LiveClassSubjectEnum": "content.models.TutorAvailabilitySlot.Subject",
+        "SchoolSharingStatusEnum": "content.school_account_models.SchoolLearner.Status",
     },
 }
 
@@ -598,6 +620,8 @@ OPENAI_ASSISTANT_TIMEOUT_SECONDS = float(os.getenv("OPENAI_ASSISTANT_TIMEOUT_SEC
 
 # Off until the academy is ready to email parents. Their details are collected either way.
 AMARIS_PARENT_REPORTS_ENABLED = env_bool("AMARIS_PARENT_REPORTS_ENABLED", False)
+# Gmail stops at about 500 emails a day for the whole website, so schools' uploads may use only a part of them.
+AMARIS_SCHOOL_EMAILS_PER_DAY = int(os.getenv("AMARIS_SCHOOL_EMAILS_PER_DAY", "300"))
 
 CELERY_BEAT_SCHEDULE = {
     **(
@@ -691,6 +715,16 @@ CELERY_BEAT_SCHEDULE = {
     "deliver-changed-zoom-links": {
         "task": "content.tasks.deliver_changed_zoom_links",
         "schedule": 30.0,
+        "options": {"queue": "notifications"},
+    },
+    "assign-school-tutors": {
+        "task": "content.school_account_tasks.assign_school_tutors",
+        "schedule": 300.0,
+        "options": {"queue": "notifications"},
+    },
+    "deliver-school-emails": {
+        "task": "content.school_account_tasks.deliver_school_emails",
+        "schedule": 60.0,
         "options": {"queue": "notifications"},
     },
     "deliver-student-alerts": {
@@ -797,6 +831,8 @@ JAZZMIN_SETTINGS = {
         "content.Announcement": "fas fa-bullhorn",
         "content.ContactEnquiry": "fas fa-inbox",
         "content.StudentRecord": "fas fa-user-graduate",
+        "content.School": "fas fa-school",
+        "content.SchoolAccount": "fas fa-chalkboard-teacher",
         "content.Enrollment": "fas fa-user-check",
         "content.LiveClassBooking": "fas fa-calendar-check",
         "content.BookingAdminEmail": "fas fa-envelope-open-text",

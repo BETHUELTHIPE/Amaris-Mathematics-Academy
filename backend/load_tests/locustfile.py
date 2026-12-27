@@ -3,27 +3,35 @@ from __future__ import annotations
 import logging
 import os
 import uuid
+from itertools import count
 
 from locust import HttpUser, LoadTestShape, between, events, task
 from locust.env import Environment
 
 from load_tests.config import (
     AUTHENTICATED_REQUESTS,
+    CLIMBING_PROFILES,
     PUBLIC_REQUESTS,
     THRESHOLDS,
     TRAFFIC_STAGES,
     WRITE_REQUESTS,
     Endpoints,
+    distance_allowance_ms,
     env_bool,
     env_csv,
+    measure_round_trip_ms,
     missing_full_journey_configuration,
     validate_target,
 )
+from load_tests.student_sessions import StudentSessions
 
 LOGGER = logging.getLogger(__name__)
 PROFILE = os.getenv("LOADTEST_PROFILE", "normal").strip().lower()
 if PROFILE not in TRAFFIC_STAGES:
     raise ValueError(f"Unknown LOADTEST_PROFILE {PROFILE!r}.")
+
+SIGNED_IN = PROFILE == "signed_in"
+SIGNED_IN_SESSIONS = 20
 
 ENDPOINTS = Endpoints.from_environment()
 ALLOW_WRITES = env_bool("LOADTEST_ALLOW_WRITES")
@@ -58,6 +66,7 @@ def checked_post(user: HttpUser, path: str, name: str, payload: dict[str, object
 
 
 class PublicJourneyUser(HttpUser):
+    abstract = SIGNED_IN
     weight = 6
     wait_time = between(1.0, 3.0)
 
@@ -109,6 +118,7 @@ class PublicJourneyUser(HttpUser):
 
 
 class AuthenticatedStudentUser(HttpUser):
+    abstract = SIGNED_IN
     weight = 4
     wait_time = between(1.0, 2.5)
 
@@ -161,13 +171,86 @@ class AuthenticatedStudentUser(HttpUser):
             checked_get(self, ENDPOINTS.payment_status, "11 Payment-status polling", protected=True)
 
 
+class SignedInPagesUser(HttpUser):
+    """Reads a student's own pages and changes nothing."""
+
+    abstract = not SIGNED_IN
+    wait_time = between(1.0, 3.0)
+    sessions: StudentSessions | None = None
+    numbers = count()
+
+    def on_start(self) -> None:
+        cookies = self.sessions.cookies
+        # A browser says where a request comes from, and the website only then compresses private pages.
+        self.client.headers.update(
+            {"Cookie": cookies[next(self.numbers) % len(cookies)], "Sec-Fetch-Site": "same-origin"}
+        )
+
+    def read(self, path: str) -> None:
+        with self.client.get(path, name=f"Signed in {path}", catch_response=True, allow_redirects=False) as response:
+            if response.status_code != 200:
+                response.failure(f"unexpected status {response.status_code}")
+            elif "temporarily unavailable" in response.text:
+                # The page itself answers 200 when one of its parts could not be loaded.
+                response.failure("part of the page was unavailable")
+
+    @task(5)
+    def dashboard(self) -> None:
+        self.read("/dashboard")
+
+    @task(3)
+    def library(self) -> None:
+        self.read("/dashboard/library")
+
+    @task(2)
+    def orders(self) -> None:
+        self.read("/dashboard/orders")
+
+    @task(2)
+    def notifications(self) -> None:
+        self.read("/dashboard/notifications")
+
+    @task(1)
+    def account(self) -> None:
+        self.read("/dashboard/account")
+
+    @task(1)
+    def learning_profile(self) -> None:
+        self.read("/dashboard/learning-profile")
+
+
 class AmarisTrafficShape(LoadTestShape):
+    # The climbing profiles compare every step with the first one.
+    first_p95 = 0
+    reported = 0
+
     def tick(self):
         run_time = self.get_run_time()
         for until_second, users, spawn_rate in TRAFFIC_STAGES[PROFILE]:
             if run_time < until_second:
+                if PROFILE in CLIMBING_PROFILES and self.too_slow(until_second - run_time, users):
+                    return None
                 return users, spawn_rate
         return None
+
+    def too_slow(self, seconds_left: float, users: int) -> bool:
+        """Report each step near its end, and stop once visitors would notice the load."""
+        if seconds_left > 3 or self.reported == users:
+            return False
+        self.reported = users
+        total = self.runner.stats.total
+        p50, p95 = (total.get_current_response_time_percentile(part) or 0 for part in (0.5, 0.95))
+        failed = total.current_fail_per_sec
+        self.first_p95 = self.first_p95 or p95
+        LOGGER.info(
+            "LIMIT %s visitors: %.0f pages a second, p50 %sms, p95 %sms, %.1f failures a second",
+            users,
+            total.current_rps,
+            p50,
+            p95,
+            failed,
+        )
+        return p95 > 2 * self.first_p95 or failed > 0.02 * total.current_rps
 
 
 @events.test_start.add_listener
@@ -194,6 +277,41 @@ def validate_run(environment: Environment, **_kwargs) -> None:
             raise RuntimeError("Full journey requires the staging registration password and email sink domain.")
 
 
+@events.test_start.add_listener
+def open_sessions(environment: Environment, **_kwargs) -> None:
+    if not SIGNED_IN:
+        return
+    SignedInPagesUser.sessions = StudentSessions(
+        os.getenv("LOADTEST_AUTH_URL", ""),
+        os.getenv("LOADTEST_AUTH_PUBLISHABLE_KEY", ""),
+        os.getenv("LOADTEST_STUDENT_EMAIL", ""),
+        os.getenv("LOADTEST_STUDENT_PASSWORD", ""),
+    )
+    SignedInPagesUser.sessions.open(SIGNED_IN_SESSIONS)
+    LOGGER.info("Signed in %s times.", SIGNED_IN_SESSIONS)
+
+
+@events.test_stop.add_listener
+def close_sessions(environment: Environment, **_kwargs) -> None:
+    if SignedInPagesUser.sessions:
+        SignedInPagesUser.sessions.close()
+
+
+distance_ms = 0
+
+
+@events.test_start.add_listener
+def allow_for_distance(environment: Environment, **_kwargs) -> None:
+    global distance_ms
+    try:
+        round_trip = measure_round_trip_ms(environment.host)
+    except OSError as error:
+        LOGGER.warning("Distance to the website could not be measured (%s), so no time is allowed for it.", error)
+        return
+    distance_ms = distance_allowance_ms(round_trip)
+    LOGGER.info("One trip to the website takes %.0fms, so every time limit is raised by %sms.", round_trip, distance_ms)
+
+
 def request_percentile(environment: Environment, request_name: str, percentile: float) -> int:
     values = [
         entry.get_response_time_percentile(percentile)
@@ -215,10 +333,10 @@ def enforce_service_levels(environment: Environment, **_kwargs) -> None:
         failures.append("no requests were recorded")
     if total.fail_ratio > threshold.failure_ratio:
         failures.append(f"failure ratio {total.fail_ratio:.2%} exceeded {threshold.failure_ratio:.2%}")
-    if p95 > threshold.overall_p95_ms:
-        failures.append(f"overall p95 {p95}ms exceeded {threshold.overall_p95_ms}ms")
-    if p99 > threshold.overall_p99_ms:
-        failures.append(f"overall p99 {p99}ms exceeded {threshold.overall_p99_ms}ms")
+    if p95 > threshold.overall_p95_ms + distance_ms:
+        failures.append(f"overall p95 {p95}ms exceeded {threshold.overall_p95_ms + distance_ms}ms")
+    if p99 > threshold.overall_p99_ms + distance_ms:
+        failures.append(f"overall p99 {p99}ms exceeded {threshold.overall_p99_ms + distance_ms}ms")
 
     p95_limits = {
         **{name: threshold.public_p95_ms for name in PUBLIC_REQUESTS},
@@ -227,13 +345,14 @@ def enforce_service_levels(environment: Environment, **_kwargs) -> None:
     }
     for request_name, limit in p95_limits.items():
         observed = request_percentile(environment, request_name, 0.95)
-        if observed and observed > limit:
-            failures.append(f"{request_name} p95 {observed}ms exceeded {limit}ms")
+        if observed and observed > limit + distance_ms:
+            failures.append(f"{request_name} p95 {observed}ms exceeded {limit + distance_ms}ms")
 
     for request_name in PUBLIC_REQUESTS:
         observed = request_percentile(environment, request_name, 0.99)
-        if observed and observed > threshold.public_p99_ms:
-            failures.append(f"{request_name} p99 {observed}ms exceeded {threshold.public_p99_ms}ms")
+        limit = threshold.public_p99_ms + distance_ms
+        if observed and observed > limit:
+            failures.append(f"{request_name} p99 {observed}ms exceeded {limit}ms")
 
     if REQUIRE_FULL_JOURNEY:
         recorded = {name for name, _method in environment.stats.entries}

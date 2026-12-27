@@ -94,13 +94,29 @@ for key, level, uid, title in [
                 page.goto(ORIGIN + "/register")
                 curriculum = page.locator('select[name="curriculum"]')
                 curriculum.select_option("caps")
-                expect(page.locator('select[name="academicLevel"]').locator("option")).to_have_count(7)
+                expect(page.locator('select[name="academicLevel"]').locator("option")).to_have_count(6)  # Grades 8 to 12
                 page.locator('select[name="academicLevel"]').select_option("Grade 10")
                 curriculum.select_option("ieb")
                 expect(page.locator('select[name="academicLevel"]')).to_have_value("")
                 curriculum.select_option("ncv")
                 expect(page.locator('select[name="academicLevel"]').locator("option")).to_have_count(4)
                 expect(page.locator('select[name="academicLevel"]').locator("option", has_text="NCV Level 3")).to_have_count(1)
+                # Pick a school from the official list, by name and then by keyboard.
+                school = page.locator('[name="institution"]')
+                school.press_sequentially("baleni high")
+                expect(page.locator("[role=option]")).to_have_count(3)
+                expect(page.locator("[role=option]").first).to_contain_text("Bizana, Eastern Cape")
+                if picture := os.getenv("SCHOOL_PICTURE"):
+                    school.evaluate("field => field.scrollIntoView({ block: 'center', behavior: 'instant' })")
+                    page.screenshot(path=picture)
+                fixture.layout_fits(page)
+                school.press("ArrowDown")
+                school.press("ArrowDown")
+                school.press("Enter")
+                expect(school).to_have_value("Baleni Secondary School")
+                expect(page.locator('[name="schoolCode"]')).to_have_value("200500013")
+                school.press_sequentially(" x")
+                expect(page.locator('[name="schoolCode"]')).to_have_value("")
                 context.close()
 
                 for who, title, allowed_end, denied_end in (
@@ -125,7 +141,8 @@ for key, level, uid, title in [
                         page.locator('[name="mobile"]').fill("071 234 5678")
                         page.locator('[name="province"]').select_option("Gauteng")
                         page.locator('[name="city"]').select_option("Pretoria")
-                        page.locator('[name="institution"]').fill("Private learner")
+                        page.locator('[name="institution"]').press_sequentially("false bay")
+                        page.get_by_role("option", name="False Bay TVET College").click()
                         page.get_by_label("Under 18").check()
                         page.locator('[name="parentName"]').fill("Fixture Parent")
                         page.locator('[name="parentEmail"]').fill("parent@example.test")
@@ -160,6 +177,31 @@ for key, level, uid, title in [
                     denied = ctx.request.get(f"{textbook_route}/{denied_book}?mode=read", max_redirects=0)
                     assert denied.status == 404 and not denied.headers.get("location")
                     fixture.layout_fits(page)
+                    if who == "google":
+                        page.goto(ORIGIN + "/dashboard/learning-profile")
+                        expect(page.get_by_text("False Bay TVET College, Western Cape")).to_be_visible()
+                        page.locator('[name="institution"]').fill("New Village School")
+                        page.get_by_role("button", name="Save school").click()
+                        expect(page.get_by_text("Your school is saved.")).to_be_visible()
+                        expect(page.get_by_text("New Village School", exact=True)).to_be_visible()
+                    if who == "owner":
+                        # A new school year has started since this learner last gave their grade.
+                        question = page.get_by_role("heading", name="Which grade are you in this year")
+                        page.goto(ORIGIN + "/dashboard")
+                        expect(question).to_have_count(0)
+                        subprocess.run([sys.executable, "manage.py", "shell", "-c",
+                                        "from content.models import StudentRecord as S; "
+                                        "S.objects.filter(academic_level='Grade 10', curriculum='caps').update(grade_year=2020)"],
+                                       env=env, cwd=backend, check=True, stdout=subprocess.DEVNULL)
+                        page.reload()
+                        expect(question).to_be_visible()
+                        fixture.layout_fits(page)
+                        if picture := os.getenv("NEW_YEAR_PICTURE"):
+                            question.scroll_into_view_if_needed()
+                            page.screenshot(path=picture)
+                        page.get_by_role("button", name="I moved up to Grade 11").click()
+                        expect(page.get_by_text("CAPS · Grade 11")).to_be_visible()
+                        expect(question).to_have_count(0)
                     print(f"CURRICULUM_ACCESS_PASSED {who}", flush=True)
                     ctx.close()
                 browser.close()

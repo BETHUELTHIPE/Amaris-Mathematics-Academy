@@ -16,6 +16,7 @@ export const publicPages = [
   "/privacy",
   "/register",
   "/request-a-video",
+  "/schools",
   "/support-our-project",
   "/terms",
   "/tutor/apply",

@@ -42,7 +42,26 @@ from .math_tutor_views import MathTutorGenerationView, MathTutorNarrationView, M
 from .parent_report_views import ParentPageView, StudentParentView
 from .payfast_views import PayFastITNView
 from .rum import collect_web_vitals
+from .school_account_views import (
+    SchoolApplyView,
+    SchoolInviteView,
+    SchoolJoinCodeView,
+    SchoolLearnersExcelView,
+    SchoolLearnersView,
+    SchoolLearnerView,
+    SchoolStaffMemberView,
+    SchoolStaffView,
+    SchoolTutorsView,
+    SchoolUploadTemplateView,
+    SchoolUploadView,
+    SchoolView,
+    StudentSchoolCodeView,
+    StudentSchoolSharingView,
+    WelcomeView,
+)
+from .school_views import SchoolSearchView, StudentSchoolView
 from .student_presence import StudentPresenceView
+from .student_reads import StudentReadsView
 from .student_textbook_views import StudentTextbookFileView, StudentTextbookListView
 from .student_views import (
     AcceptancePaymentCompleteView,
@@ -56,6 +75,7 @@ from .student_views import (
     StudentCoursesView,
     StudentCurriculumView,
     StudentLessonView,
+    StudentNewYearView,
     StudentNotificationsView,
     StudentNumberView,
     StudentOrdersView,
@@ -252,9 +272,28 @@ urlpatterns = [
     path("student/math-tutor/generation/", MathTutorGenerationView.as_view(), name="student-math-tutor-generation"),
     path("student/math-tutor/narration/", MathTutorNarrationView.as_view(), name="student-math-tutor-narration"),
     path("student/courses/", StudentCoursesView.as_view(), name="student-courses"),
+    path("schools/", SchoolSearchView.as_view(), name="school-search"),
+    path("school/", SchoolView.as_view(), name="school-account"),
+    path("school/apply/", SchoolApplyView.as_view(), name="school-apply"),
+    path("school/join-code/", SchoolJoinCodeView.as_view(), name="school-join-code"),
+    path("school/learners/", SchoolLearnersView.as_view(), name="school-learners"),
+    path("school/learners/excel/", SchoolLearnersExcelView.as_view(), name="school-learners-excel"),
+    path("school/tutors/", SchoolTutorsView.as_view(), name="school-tutors"),
+    path("school/learners/upload/", SchoolUploadView.as_view(), name="school-upload"),
+    path("school/learners/template/", SchoolUploadTemplateView.as_view(), name="school-upload-template"),
+    path("school/learners/<int:pk>/invite/", SchoolInviteView.as_view(), name="school-invite"),
+    path("student/welcome/<str:token>/", WelcomeView.as_view(), name="student-welcome"),
+    path("school/learners/<int:pk>/", SchoolLearnerView.as_view(), name="school-learner"),
+    path("school/staff/", SchoolStaffView.as_view(), name="school-staff"),
+    path("school/staff/<int:pk>/", SchoolStaffMemberView.as_view(), name="school-staff-member"),
+    path("student/school-sharing/", StudentSchoolSharingView.as_view(), name="student-school-sharing"),
+    path("student/school-code/", StudentSchoolCodeView.as_view(), name="student-school-code"),
+    path("student/school/", StudentSchoolView.as_view(), name="student-school"),
+    path("student/new-year/", StudentNewYearView.as_view(), name="student-new-year"),
     path("student/curriculum/", StudentCurriculumView.as_view(), name="student-curriculum"),
     path("student/parent/", StudentParentView.as_view(), name="student-parent"),
     path("parent-reports/<str:token>/", ParentPageView.as_view(), name="parent-page"),
+    path("student/reads/", StudentReadsView.as_view(), name="student-reads"),
     path("student/presence/", StudentPresenceView.as_view(), name="student-presence"),
     path("student/number/", StudentNumberView.as_view(), name="student-number"),
     path("student/orders/", StudentOrdersView.as_view(), name="student-orders"),

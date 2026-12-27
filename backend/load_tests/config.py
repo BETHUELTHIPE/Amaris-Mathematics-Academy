@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import os
+import socket
+import statistics
+import time
 from dataclasses import dataclass
 from urllib.parse import urlparse
 
@@ -71,6 +74,9 @@ class Thresholds:
 # p95 <=1 s, normal errors strictly below 1%, and peak errors strictly below 2%.
 THRESHOLDS: dict[str, Thresholds] = {
     "smoke": Thresholds(0.009, 750, 1500, 500, 1000, 750, 1000),
+    "small": Thresholds(0.009, 750, 1500, 500, 1000, 750, 1000),
+    "limit": Thresholds(0.05, 10000, 20000, 10000, 20000, 10000, 10000),
+    "signed_in": Thresholds(0.05, 10000, 20000, 10000, 20000, 10000, 10000),
     "normal": Thresholds(0.009, 750, 1500, 500, 1000, 750, 1000),
     "elevated": Thresholds(0.019, 1000, 2000, 500, 1000, 750, 1000),
     "peak": Thresholds(0.019, 1000, 2000, 500, 1000, 750, 1000),
@@ -78,16 +84,57 @@ THRESHOLDS: dict[str, Thresholds] = {
     "degraded": Thresholds(0.05, 3000, 6000, 2500, 4000, 3000, 4000),
 }
 
+# A new visitor's page needs about five trips between browser and server: connect, secure the
+# connection, ask, and receive the page in two bursts. A generator far from the server pays for them
+# on every new connection, so the limits, which describe the website, are raised by that much. Beside
+# the server a trip takes about 1 ms and nothing changes.
+TRIPS_PER_PAGE = 5
+MAX_DISTANCE_ALLOWANCE_MS = 750
+
+
+def distance_allowance_ms(round_trip_ms: float) -> int:
+    return min(MAX_DISTANCE_ALLOWANCE_MS, round(TRIPS_PER_PAGE * max(0.0, round_trip_ms)))
+
+
+def measure_round_trip_ms(target_url: str, attempts: int = 5) -> float:
+    """The usual time to open a connection, taken before any load is applied."""
+    parsed = urlparse(target_url)
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    times = []
+    for _ in range(attempts):
+        started = time.perf_counter()
+        with socket.create_connection((parsed.hostname, port), timeout=5):
+            times.append((time.perf_counter() - started) * 1000)
+    return statistics.median(times)
+
+
 # Capacity scenarios are intentionally representative, not token CI traffic.
 # Manual normal/elevated/peak/spike runs must use the dedicated load generator.
 TRAFFIC_STAGES: dict[str, tuple[tuple[int, int, int], ...]] = {
     "smoke": ((5, 5, 2), (35, 5, 2)),
+    # About what a small academy sees at its busiest. A GitHub-hosted runner can produce it.
+    "small": ((60, 25, 2), (120, 50, 2), (240, 100, 2)),
+    # Climbs until pages take twice as long as at the first step, then stops by itself.
+    "limit": (
+        (45, 100, 20),
+        (90, 200, 20),
+        (135, 400, 30),
+        (180, 600, 30),
+        (225, 800, 30),
+        (270, 1200, 50),
+        (315, 1600, 50),
+    ),
+    # The same climb over a student's own pages, which are built afresh for every request.
+    "signed_in": ((45, 25, 5), (90, 50, 10), (135, 100, 20), (180, 200, 20), (225, 400, 30), (270, 600, 30)),
     "normal": ((300, 2500, 50), (600, 5000, 100), (1200, 5000, 100), (1320, 0, 100)),
     "elevated": ((300, 5000, 100), (600, 7500, 150), (1200, 10000, 200), (1320, 0, 200)),
     "peak": ((300, 10000, 200), (600, 15000, 300), (1200, 25000, 500), (1320, 0, 500)),
     "spike": ((60, 2500, 100), (180, 25000, 1000), (480, 25000, 500), (600, 5000, 500), (720, 0, 500)),
     "degraded": ((15, 10, 5), (90, 10, 2), (105, 0, 5)),
 }
+
+# These stop by themselves at the first step that visitors would notice.
+CLIMBING_PROFILES = {"limit", "signed_in"}
 
 PUBLIC_REQUESTS = {
     "01 Homepage",

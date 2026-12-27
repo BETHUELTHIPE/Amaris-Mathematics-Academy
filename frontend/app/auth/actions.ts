@@ -1,7 +1,7 @@
 "use server";
 
-import { studentCurriculum } from "@/lib/student-curriculum";
-import { parentDetailsFromForm, registrationDetails } from "@/lib/student-registration";
+import { offeredCurriculum } from "@/lib/student-curriculum";
+import { parentDetailsFromForm, registrationDetails, schoolCode } from "@/lib/student-registration";
 import { parseLocation } from "@/lib/location-server";
 import { redirect } from "next/navigation";
 import { z } from "zod";
@@ -38,7 +38,7 @@ const registrationSchema = z
       message: "Accept the Terms and Privacy Policy to register.",
     }),
   })
-  .refine((values) => studentCurriculum(values.curriculum, values.academicLevel) !== null, {
+  .refine((values) => offeredCurriculum(values.curriculum, values.academicLevel) !== null, {
     path: ["academicLevel"],
     message: "Choose a curriculum and a grade or level that belongs to it.",
   })
@@ -96,6 +96,7 @@ export async function registerAction(formData: FormData) {
           mobile: values.mobile,
           ...location.value,
           institution: values.institution,
+          school_code: schoolCode(formData.get("schoolCode")),
           ...parent.value,
           curriculum: values.curriculum,
           academic_level: values.academicLevel,

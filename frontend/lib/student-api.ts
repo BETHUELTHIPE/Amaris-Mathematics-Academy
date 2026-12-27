@@ -3,6 +3,7 @@ import { fetchPrivateUpstream } from "@/lib/private-upstream";
 import { cache } from "react";
 import { env } from "cloudflare:workers";
 import { normalizeCmsApiBaseUrl } from "@/lib/cms-api-url";
+import { readTogether } from "@/lib/read-together";
 import { getVerifiedStudentAccessToken, requireVerifiedAccount } from "@/lib/auth";
 import { visualTestCourses, visualTestOrders } from "@/lib/student-workflow-e2e-fixtures";
 
@@ -258,17 +259,73 @@ async function studentFetch<T>(path: string, init: RequestInit = {}): Promise<T>
   return response.json() as Promise<T>;
 }
 
+/** What the student API can answer together: READS in backend/content/student_reads.py. */
+type ReadName =
+  | "courses" | "curriculum" | "live-classes/bookings" | "new-year" | "notifications" | "number"
+  | "orders" | "parent" | "school" | "school-sharing" | "video-requests";
+
+// Every request to the student API checks the student again, so the parts of one page ask together.
+// The reader belongs to one page request; nothing is shared between requests or students.
+const reader = cache(() => readTogether<ReadName>(accessToken, (names) =>
+  studentFetch(`/student/reads/?${new URLSearchParams({ names: names.join(",") })}`, { redirect: "manual" })));
+
+function studentRead<T>(name: ReadName): Promise<T> {
+  return reader()<T>(name);
+}
+
 export const getStudentCurriculum = cache(async (): Promise<StudentCurriculum | null> => {
-  const payload = await studentFetch<{ curriculum?: unknown; academic_level?: unknown }>("/student/curriculum/", { redirect: "manual" });
+  const payload = await studentRead<{ curriculum?: unknown; academic_level?: unknown }>("curriculum");
   if (payload.curriculum === "" && payload.academic_level === "") return null;
   const scope = studentCurriculum(payload.curriculum, payload.academic_level);
   if (!scope) throw new Error("The saved learning profile could not be verified.");
   return scope;
 });
 
+/** The question asked once in each new school year. There are no choices when nothing has to be answered. */
+export type NewYear = { school_year: number; academic_level: string; choices: string[] };
+
+export const getNewYear = cache(async (): Promise<NewYear> =>
+  studentRead<NewYear>("new-year"));
+
+export async function answerNewYear(academicLevel: string): Promise<void> {
+  await studentFetch("/student/new-year/", {
+    method: "POST", redirect: "manual", body: JSON.stringify({ academic_level: academicLevel }),
+  });
+}
+
+export type StudentSchool = { name: string; code: string; place: string };
+
+export async function getStudentSchool(): Promise<StudentSchool> {
+  return studentRead<StudentSchool>("school");
+}
+
+export async function saveStudentSchool(name: string, code: string): Promise<void> {
+  await studentFetch("/student/school/", { method: "POST", redirect: "manual", body: JSON.stringify({ name, code }) });
+}
+
+/** A school that added this student, or that the student joined. It sees progress only while the student agrees. */
+export type SchoolSharing = { id: number; school: string; place: string; status: "waiting" | "agreed" | "stopped" };
+
+export const getSchoolSharing = cache(async (): Promise<SchoolSharing[]> =>
+  studentRead<SchoolSharing[]>("school-sharing"));
+
+export async function answerSchool(answer: { id: number; agrees: boolean } | { code: string; agrees: true }): Promise<void> {
+  await studentFetch("/student/school-sharing/", { method: "POST", redirect: "manual", body: JSON.stringify(answer) });
+}
+
+/** The school a code belongs to, or null when the code does not work. */
+export async function schoolForCode(code: string): Promise<{ school: string; place: string } | null> {
+  try {
+    return await studentFetch(`/student/school-code/?${new URLSearchParams({ code })}`, { redirect: "manual" });
+  } catch (error) {
+    if (error instanceof Error && error.message.includes("(404)")) return null;
+    throw error;
+  }
+}
+
 /** The unique number the academy gave this student when they registered. */
 export const getStudentNumber = cache(async (): Promise<string | null> => {
-  const payload = await studentFetch<{ student_number?: unknown }>("/student/number/", { redirect: "manual" });
+  const payload = await studentRead<{ student_number?: unknown }>("number");
   return typeof payload.student_number === "string" ? payload.student_number : null;
 });
 
@@ -282,7 +339,7 @@ export type StudentParent = {
 };
 
 export async function getStudentParent(): Promise<StudentParent> {
-  return studentFetch<StudentParent>("/student/parent/", { redirect: "manual" });
+  return studentRead<StudentParent>("parent");
 }
 
 /** Save or remove the parent. Returns a sentence for the student when the academy does not allow it. */
@@ -425,7 +482,7 @@ export type StudentUpcomingClass = {
 
 export async function getStudentUpcomingClasses(): Promise<StudentUpcomingClass[]> {
   if (__E2E_SYNTHETIC_STUDENT__) return [];
-  return studentFetch<StudentUpcomingClass[]>("/student/live-classes/bookings/");
+  return studentRead<StudentUpcomingClass[]>("live-classes/bookings");
 }
 
 export async function createStudentVideoRequestCheckout(
@@ -459,7 +516,7 @@ export async function resumeStudentVideoRequestCheckout(reference: string): Prom
 
 export async function getStudentVideoRequests(): Promise<StudentVideoRequest[]> {
   if (__E2E_SYNTHETIC_STUDENT__) return [];
-  return studentFetch<StudentVideoRequest[]>("/student/video-requests/");
+  return studentRead<StudentVideoRequest[]>("video-requests");
 }
 
 export async function getStudentVideoRequest(reference: string): Promise<StudentVideoRequest> {
@@ -533,17 +590,17 @@ export async function downloadStudentCourseInvoice(reference: string): Promise<R
 
 export async function getStudentCourses(): Promise<StudentCourse[]> {
   if (__E2E_SYNTHETIC_STUDENT__) return __E2E_SYNTHETIC_WORKFLOWS__ ? visualTestCourses : [];
-  return studentFetch<StudentCourse[]>("/student/courses/");
+  return studentRead<StudentCourse[]>("courses");
 }
 
 export async function getStudentOrders(): Promise<StudentOrder[]> {
   if (__E2E_SYNTHETIC_STUDENT__) return __E2E_SYNTHETIC_WORKFLOWS__ ? visualTestOrders : [];
-  return studentFetch<StudentOrder[]>("/student/orders/");
+  return studentRead<StudentOrder[]>("orders");
 }
 
 export async function getStudentNotifications(): Promise<StudentNotification[]> {
   if (__E2E_SYNTHETIC_STUDENT__) return [];
-  return studentFetch<StudentNotification[]>("/student/notifications/");
+  return studentRead<StudentNotification[]>("notifications");
 }
 
 export async function getProtectedLesson(courseSlug: string, lessonSlug: string): Promise<ProtectedLesson> {

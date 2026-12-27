@@ -212,17 +212,28 @@ test("students, tutors, applicants and future registered roles use one recovery 
 });
 
 test("valid registration passes all profile fields and waits for email verification", async () => {
-  const url = await redirectUrl(registerAction, registration());
+  const url = await redirectUrl(registerAction, registration({ schoolCode: "200500013" }));
   assert.equal(url.pathname, "/verify-email");
   assert.equal(url.searchParams.get("email"), "student@example.test");
   assert.deepEqual(state.signup.options.data, {
     first_name: "Synthetic", last_name: "Student", mobile: "0710000000", country: "ZA", city: "Pretoria", province: "Gauteng",
-    institution: "Synthetic School", curriculum: "caps", academic_level: "Grade 12",
+    institution: "Synthetic School", school_code: "200500013", curriculum: "caps", academic_level: "Grade 12",
     is_adult: false, parent_name: "Synthetic Parent", parent_email: "parent@example.test", terms_accepted_at: state.signup.options.data.terms_accepted_at,
   });
   assert.ok(Number.isFinite(Date.parse(state.signup.options.data.terms_accepted_at)));
   assert.equal(state.signup.options.emailRedirectTo, "https://academy.example.test/auth/confirm?next=/dashboard");
   assert.equal(state.mirrorCalls, undefined);
+});
+
+test("new students choose Grade 8 to 12, and a made-up school code is dropped", async () => {
+  const refused = await redirectUrl(registerAction, registration({ academicLevel: "Grade 7" }));
+  assert.equal(refused.pathname, "/register");
+  assert.match(refused.searchParams.get("error"), /grade or a level|grade or level/);
+  assert.equal(state.signup, undefined);
+  for (const academicLevel of ["Grade 8", "Grade 9", "Grade 10", "Grade 11", "Grade 12"]) {
+    assert.equal((await redirectUrl(registerAction, registration({ academicLevel, schoolCode: "<x> y" }))).pathname, "/verify-email");
+    assert.equal(state.signup.options.data.school_code, "");
+  }
 });
 
 test("a student under 18 names a parent who is not themselves, and an adult may", async () => {

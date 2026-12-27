@@ -32,8 +32,9 @@ const studentProtected = [
 ];
 
 export default {
-  // Compress public static resources only, not personalized responses.
+  // Built files are compressed once, here. Pages are compressed as they are sent, by the middleware.
   compressPublicAssets: { gzip: true, brotli: true, zstd: false },
+  handlers: [{ route: "/**", middleware: true, handler: "./node/compress-pages.mjs" }],
   routeRules: {
     "/**": { headers: everyPageHeaders },
     ...Object.fromEntries(

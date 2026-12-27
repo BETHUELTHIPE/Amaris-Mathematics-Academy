@@ -43,7 +43,7 @@ export default async function MathTutorPage() {
           <GuardianContactPanel />
         </>
         : scope !== undefined && !school
-        ? scope && <p className="rounded-2xl border border-[#dce4ef] bg-white p-5 text-[#0b2347]">The AI tutor covers school grades 7 to 12 and NC(V) levels 2 to 4.</p>
+        ? scope && <p className="rounded-2xl border border-[#dce4ef] bg-white p-5 text-[#0b2347]">The AI tutor covers school grades 8 to 12 and NC(V) levels 2 to 4.</p>
         : <section className="rounded-2xl border border-[#dce4ef] bg-white p-5 text-[#0b2347]">
             <h2 className="text-lg font-bold">{access?.status === 403 ? "Available to paid students" : "Tutor unavailable"}</h2>
             <p className="mt-2">{access?.status === 403 ? "A verified Amaris payment is required to open the tutor." : "Please try again later. No work has been uploaded."}</p>

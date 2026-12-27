@@ -11,7 +11,7 @@ const load = async (path, prefix = "") => {
 const { courseProgrammes, filterCourses, sorted } = await load("../lib/course-search.ts");
 
 process.env.CMS_API_URL = "http://cms.test/api/v1";
-const { getManagedCourses } = await load("../lib/cms.ts", `
+const { getManagedCourse, getManagedCourses } = await load("../lib/cms.ts", `
   const cache = (fn) => fn; const academyBrand = {}; const prepareAnnouncements = (x) => x;
   const courses = [{ slug: "sample" }];
 `);
@@ -41,6 +41,17 @@ test("every published course reaches the website, however many there are", async
 test("one page that fails to load does not hide the other courses", async () => {
   serveCourses(250, 100, 2);
   assert.equal((await getManagedCourses()).length, 150);
+});
+
+test("a course is only called missing when the CMS says so", async () => {
+  globalThis.fetch = async () => new Response("", { status: 404 });
+  assert.equal(await getManagedCourse("grade-10"), undefined);
+  assert.equal((await getManagedCourse("sample")).slug, "sample");
+  globalThis.fetch = async () => new Response("", { status: 503 });
+  await assert.rejects(getManagedCourse("grade-10"));
+  globalThis.fetch = async () => { throw new Error("too slow"); };
+  await assert.rejects(getManagedCourse("grade-10"));
+  assert.equal((await getManagedCourse("sample")).slug, "sample");
 });
 
 const catalogue = [

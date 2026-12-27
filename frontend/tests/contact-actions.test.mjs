@@ -6,16 +6,20 @@ import { createServer } from "vite";
 const root = fileURLToPath(new URL("..", import.meta.url));
 const vite = await createServer({ cacheDir: `node_modules/.vite/test-${process.pid}`,
   appType: "custom", configFile: false, root,
+  ssr: { noExternal: ["next"] },
   plugins: [{
     name: "isolated-contact-storage", enforce: "pre",
     resolveId(id) {
       if (id === "@/lib/location-server" || id === "@/lib/location-data") return fileURLToPath(new URL("../lib/" + id.split("/").at(-1) + ".ts", import.meta.url));
+      if (id === "@/lib/visitor-address") return fileURLToPath(new URL("../lib/visitor-address.ts", import.meta.url));
+      if (id === "next/headers") return "\0test:contact-headers";
       if (id === "cloudflare:workers") return "\0test:contact-env";
       if (id === "@/db") return "\0test:contact-db";
       if (id === "@/lib/contact-validation") return fileURLToPath(new URL("../lib/contact-validation.ts", import.meta.url));
     },
     load(id) {
       if (id === "\0test:contact-env") return 'export const env = {};';
+      if (id === "\0test:contact-headers") return 'export async function headers() { return new Headers({ "x-forwarded-for": "1.2.3.4, 203.0.113.9" }); }';
       if (id === "\0test:contact-db") return 'export function getD1() { throw new Error("Invalid enquiries must not reach storage"); }';
     },
   }],
@@ -95,4 +99,9 @@ test("unlisted locations keep explicit Other markers when sent to Django", async
   const body = JSON.parse(calls[0][1].body);
   assert.equal(body.province, "__other__"); assert.equal(body.provinceOther, "Synthetic region");
   assert.equal(body.city, "__other__"); assert.equal(body.cityOther, "Synthetic town");
+});
+
+test("the visitor's real address goes with the enquiry, so that visitors are not limited as one", async () => {
+  assert.equal((await submitEnquiry({ status: "idle" }, enquiry())).status, "success");
+  assert.equal(calls[0][1].headers["X-Forwarded-For"], "203.0.113.9");
 });

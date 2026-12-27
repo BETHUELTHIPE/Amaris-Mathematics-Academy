@@ -1,0 +1,45 @@
+name: Verify school accounts
+on:
+  pull_request:
+    paths:
+      - .github/workflows/school-accounts.yml
+      - frontend/e2e/school_accounts.py
+      - backend/content/school_account_*.py
+      - backend/content/services/school_*.py
+      - frontend/app/school/**
+      - frontend/app/schools/**
+      - frontend/app/join-school/**
+      - frontend/app/welcome/**
+      - frontend/app/api/school-learners/**
+      - frontend/components/school/**
+      - frontend/lib/school-*.ts
+      - frontend/lib/student-welcome.ts
+permissions:
+  contents: read
+jobs:
+  school-accounts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      DASHBOARD_AUTH_PORT: '8913'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Build the website that runs on AWS
+        working-directory: frontend
+        run: |
+          npm ci --include=dev --no-audit --no-fund
+          npm install --no-save --package-lock=false --no-audit --no-fund nitro@3.0.260903-beta @tailwindcss/vite@4.3.3
+          NODE_ENV=production NITRO_PRESET=node npm exec -- vite build --config vite.node.config.ts
+      - name: Follow a made-up school, teacher and learner in Chromium
+        run: |
+          python -m pip install -r backend/requirements.txt -r frontend/e2e/requirements.txt
+          python -m playwright install --with-deps chromium
+          python -u frontend/e2e/school_accounts.py

@@ -5,6 +5,7 @@ import { countryName } from "@/lib/location-data";
 import { z } from "zod";
 import { env } from "cloudflare:workers";
 import { getD1 } from "@/db";
+import { visitorAddress } from "@/lib/visitor-address";
 import type { EnquiryState } from "@/app/contact/state";
 import { contactRequiredErrors, contactRequiredMessages } from "@/lib/contact-validation";
 
@@ -47,7 +48,7 @@ export async function submitEnquiry(_previousState: EnquiryState, formData: Form
       try {
         const cmsResponse = await fetch(`${cmsBaseUrl}/enquiries/`, {
           method: "POST",
-          headers: { "Content-Type": "application/json", Accept: "application/json" },
+          headers: { "Content-Type": "application/json", Accept: "application/json", ...await visitorAddress() },
           body: JSON.stringify({
             ...location.raw,
             name: parsed.data.fullName,

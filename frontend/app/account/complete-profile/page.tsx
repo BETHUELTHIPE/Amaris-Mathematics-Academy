@@ -5,6 +5,7 @@ import { Footer } from "@/components/site/footer";
 import { Header } from "@/components/site/header";
 import { LocationFields } from "@/components/site/location-fields";
 import { ParentDetailFields } from "@/components/site/parent-detail-fields";
+import { SchoolField } from "@/components/site/school-field";
 import { SafeFormDraft } from "@/components/site/safe-form-draft";
 import { StudentCurriculumFields } from "@/components/site/student-curriculum-fields";
 import { StudentDetailField } from "@/components/site/student-detail-field";
@@ -13,7 +14,7 @@ import type { LocationValues } from "@/lib/location-data";
 import { initialLocation } from "@/lib/location-server";
 import { getVerifiedStudentBookingName } from "@/lib/registered-booking-name";
 import { getStudentCurriculum } from "@/lib/student-api";
-import { institutionHint, mobileMessage, mobilePattern } from "@/lib/student-registration";
+import { mobileMessage, mobilePattern } from "@/lib/student-registration";
 
 export const dynamic = "force-dynamic";
 export const metadata: Metadata = {
@@ -66,7 +67,7 @@ export default async function CompleteProfilePage({
             {missing.has("mobile") && <StudentDetailField label="Cell number" name="mobile" type="tel" autoComplete="tel" maxLength={24} pattern={mobilePattern} title={mobileMessage} placeholder="071 234 5678" />}
             {location && <LocationFields initial={location} draftKey={draftKey} returnTo="/account/complete-profile" />}
             {missing.has("curriculum") && !savedCurriculum && <StudentCurriculumFields />}
-            {missing.has("institution") && <StudentDetailField label="School, college or university" name="institution" autoComplete="organization" minLength={2} maxLength={120} hint={institutionHint} />}
+            {missing.has("institution") && <SchoolField />}
             {missing.has("parent") && <ParentDetailFields />}
             {missing.has("terms") && <label className="flex items-start gap-3 rounded-xl bg-[#f5f7fb] p-4 text-sm leading-6 text-[#52617a]">
               <input name="terms" type="checkbox" required className="mt-1 size-4 accent-[#1f5bbd]" />

@@ -5,8 +5,8 @@ import { z } from "zod";
 import { requireVerifiedAccount, safeRelativePath } from "@/lib/auth";
 import { parseLocation } from "@/lib/location-server";
 import { getStudentCurriculum, saveStudentCurriculum } from "@/lib/student-api";
-import { studentCurriculum } from "@/lib/student-curriculum";
-import { missingRegistrationDetails, parentDetailsFromForm, registeredBookingName, registrationDetails } from "@/lib/student-registration";
+import { offeredCurriculum, studentCurriculum } from "@/lib/student-curriculum";
+import { missingRegistrationDetails, parentDetailsFromForm, registeredBookingName, registrationDetails, schoolCode } from "@/lib/student-registration";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 
 const actualName = (value: z.ZodString) => value
@@ -42,6 +42,7 @@ export async function completeStudentProfile(form: FormData): Promise<never> {
     if (!answer.success) return rejected(answer.error.issues[0].message);
     details[field] = answer.data;
   }
+  if (missing.has("institution")) details.school_code = schoolCode(form.get("schoolCode"));
   if (missing.has("location")) {
     const location = await parseLocation(Object.fromEntries(form));
     if (!location.value) return rejected(Object.values(location.errors)[0] || "Please choose your location.");
@@ -50,7 +51,7 @@ export async function completeStudentProfile(form: FormData): Promise<never> {
   if (missing.has("curriculum")) {
     // A grade the academy already saved is kept. Only staff can change it.
     const scope = await getStudentCurriculum().catch(() => null)
-      ?? studentCurriculum(form.get("curriculum"), form.get("academicLevel"));
+      ?? offeredCurriculum(form.get("curriculum"), form.get("academicLevel"));
     if (!scope) return rejected("Choose a curriculum and a grade or level that belongs to it.");
     Object.assign(details, scope);
   }

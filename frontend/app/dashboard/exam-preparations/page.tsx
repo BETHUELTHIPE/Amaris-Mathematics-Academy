@@ -17,6 +17,6 @@ export default async function ExamPreparationsPage() {
     description="Revise one topic at a time using the original examination questions and matching memoranda.">
     <StudentCurriculumContext scope={scope} />
     {school ? <ExamPreparationPanel school={school} />
-      : scope && <p className="rounded-2xl border border-[#dce4ef] bg-white p-4 text-[#0b2347]">Exam preparations cover school grades 7 to 12 and NC(V) levels 2 to 4.</p>}
+      : scope && <p className="rounded-2xl border border-[#dce4ef] bg-white p-4 text-[#0b2347]">Exam preparations cover school grades 8 to 12 and NC(V) levels 2 to 4.</p>}
   </StudentDashboardShell>;
 }
