@@ -1,0 +1,41 @@
+name: Temporary upload right
+on:
+  push:
+    branches: [claude/project-thread-2bcapy]
+permissions: {contents: read}
+jobs:
+  right:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: {name: staging, deployment: false}
+    steps:
+      - run: python -m pip install -q boto3==1.44.22
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ startsWith(secrets.AWS_ACCESS_KEY_ID, 'ASIA') && secrets.AWS_SESSION_TOKEN || '' }}
+          aws-region: eu-north-1
+          mask-aws-account-id: true
+      - shell: python
+        run: |
+          import boto3, json
+          ecs, iam = boto3.client("ecs"), boto3.client("iam")
+          def task(service):
+              row = ecs.describe_services(cluster="amaris-ecs-staging", services=[service])["services"][0]
+              return ecs.describe_task_definition(taskDefinition=row["taskDefinition"])["taskDefinition"]
+          web, jobs = task("amaris-web-staging-stateless"), task("amaris-staging-singleton-jobs")
+          (backend,) = [c for c in web["containerDefinitions"] if c["name"] == "backend"]
+          (bucket,) = [e["value"] for e in backend["environment"] if e["name"] == "ACADEMY_MEDIA_BUCKET"]
+          role = jobs["taskRoleArn"].split("/")[-1]
+          assert role == "amaris-staging-celery-xray"
+          name = "AmarisStagingUnpaidUploadsS3"
+          assert name not in iam.list_role_policies(RoleName=role)["PolicyNames"]
+          policy = {"Version": "2012-10-17", "Statement": [{
+              "Sid": "RemoveUploadsOfUnpaidRequests", "Effect": "Allow", "Action": "s3:DeleteObject",
+              "Resource": f"arn:aws:s3:::{bucket}/academy-media/uploads/v1/*",
+              "Condition": {"Bool": {"aws:SecureTransport": "true"}}}]}
+          iam.put_role_policy(RoleName=role, PolicyName=name, PolicyDocument=json.dumps(policy))
+          saved = iam.get_role_policy(RoleName=role, PolicyName=name)["PolicyDocument"]
+          assert saved == policy
+          print("Right added")
