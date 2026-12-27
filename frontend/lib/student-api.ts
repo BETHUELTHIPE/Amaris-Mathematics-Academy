@@ -288,6 +288,26 @@ export async function saveStudentSchool(name: string, code: string): Promise<voi
   await studentFetch("/student/school/", { method: "POST", redirect: "manual", body: JSON.stringify({ name, code }) });
 }
 
+/** A school that added this student, or that the student joined. It sees progress only while the student agrees. */
+export type SchoolSharing = { id: number; school: string; place: string; status: "waiting" | "agreed" | "stopped" };
+
+export const getSchoolSharing = cache(async (): Promise<SchoolSharing[]> =>
+  studentFetch<SchoolSharing[]>("/student/school-sharing/", { redirect: "manual" }));
+
+export async function answerSchool(answer: { id: number; agrees: boolean } | { code: string; agrees: true }): Promise<void> {
+  await studentFetch("/student/school-sharing/", { method: "POST", redirect: "manual", body: JSON.stringify(answer) });
+}
+
+/** The school a code belongs to, or null when the code does not work. */
+export async function schoolForCode(code: string): Promise<{ school: string; place: string } | null> {
+  try {
+    return await studentFetch(`/student/school-code/?${new URLSearchParams({ code })}`, { redirect: "manual" });
+  } catch (error) {
+    if (error instanceof Error && error.message.includes("(404)")) return null;
+    throw error;
+  }
+}
+
 /** The unique number the academy gave this student when they registered. */
 export const getStudentNumber = cache(async (): Promise<string | null> => {
   const payload = await studentFetch<{ student_number?: unknown }>("/student/number/", { redirect: "manual" });

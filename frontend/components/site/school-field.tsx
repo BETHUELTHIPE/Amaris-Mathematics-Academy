@@ -7,7 +7,7 @@ import { institutionHint } from "@/lib/student-registration";
 type School = { code: string; name: string; place: string };
 
 /** Type a school's name and pick it from the official list. A name that is not on the list can stay as typed. */
-export function SchoolField({ label = "School, college or university" }: { label?: string }) {
+export function SchoolField({ label = "School, college or university", hint = institutionHint }: { label?: string; hint?: string }) {
   const id = useId();
   const input = useRef<HTMLInputElement>(null);
   const request = useRef<AbortController>(null);
@@ -81,7 +81,7 @@ export function SchoolField({ label = "School, college or university" }: { label
       </li>)}
     </ul>
     <span id={`${id}-hint`} role="status" className="text-xs font-normal leading-5 text-[#60708a]">
-      {picked ? `Chosen: ${picked.name}, ${picked.place}.` : found?.length === 0 ? "No school found with that name. Check the spelling, or write its full name." : institutionHint}
+      {picked ? `Chosen: ${picked.name}, ${picked.place}.` : found?.length === 0 ? "No school found with that name. Check the spelling, or write its full name." : hint}
     </span>
   </div>;
 }

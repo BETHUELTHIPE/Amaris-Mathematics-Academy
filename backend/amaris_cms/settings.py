@@ -519,6 +519,7 @@ SPECTACULAR_SETTINGS = {
         "UploadProviderEnum": "content.tutor_media_views.UPLOAD_PROVIDERS",
         "RegisteredCurriculumEnum": "content.models.CURRICULUM_CHOICES",
         "LiveClassSubjectEnum": "content.models.TutorAvailabilitySlot.Subject",
+        "SchoolSharingStatusEnum": "content.school_account_models.SchoolLearner.Status",
     },
 }
 
@@ -803,6 +804,7 @@ JAZZMIN_SETTINGS = {
         "content.ContactEnquiry": "fas fa-inbox",
         "content.StudentRecord": "fas fa-user-graduate",
         "content.School": "fas fa-school",
+        "content.SchoolAccount": "fas fa-chalkboard-teacher",
         "content.Enrollment": "fas fa-user-check",
         "content.LiveClassBooking": "fas fa-calendar-check",
         "content.BookingAdminEmail": "fas fa-envelope-open-text",

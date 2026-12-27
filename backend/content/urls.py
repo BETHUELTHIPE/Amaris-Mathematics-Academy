@@ -42,6 +42,18 @@ from .math_tutor_views import MathTutorGenerationView, MathTutorNarrationView, M
 from .parent_report_views import ParentPageView, StudentParentView
 from .payfast_views import PayFastITNView
 from .rum import collect_web_vitals
+from .school_account_views import (
+    SchoolApplyView,
+    SchoolJoinCodeView,
+    SchoolLearnersExcelView,
+    SchoolLearnersView,
+    SchoolLearnerView,
+    SchoolStaffMemberView,
+    SchoolStaffView,
+    SchoolView,
+    StudentSchoolCodeView,
+    StudentSchoolSharingView,
+)
 from .school_views import SchoolSearchView, StudentSchoolView
 from .student_presence import StudentPresenceView
 from .student_textbook_views import StudentTextbookFileView, StudentTextbookListView
@@ -255,6 +267,16 @@ urlpatterns = [
     path("student/math-tutor/narration/", MathTutorNarrationView.as_view(), name="student-math-tutor-narration"),
     path("student/courses/", StudentCoursesView.as_view(), name="student-courses"),
     path("schools/", SchoolSearchView.as_view(), name="school-search"),
+    path("school/", SchoolView.as_view(), name="school-account"),
+    path("school/apply/", SchoolApplyView.as_view(), name="school-apply"),
+    path("school/join-code/", SchoolJoinCodeView.as_view(), name="school-join-code"),
+    path("school/learners/", SchoolLearnersView.as_view(), name="school-learners"),
+    path("school/learners/excel/", SchoolLearnersExcelView.as_view(), name="school-learners-excel"),
+    path("school/learners/<int:pk>/", SchoolLearnerView.as_view(), name="school-learner"),
+    path("school/staff/", SchoolStaffView.as_view(), name="school-staff"),
+    path("school/staff/<int:pk>/", SchoolStaffMemberView.as_view(), name="school-staff-member"),
+    path("student/school-sharing/", StudentSchoolSharingView.as_view(), name="student-school-sharing"),
+    path("student/school-code/", StudentSchoolCodeView.as_view(), name="student-school-code"),
     path("student/school/", StudentSchoolView.as_view(), name="student-school"),
     path("student/new-year/", StudentNewYearView.as_view(), name="student-new-year"),
     path("student/curriculum/", StudentCurriculumView.as_view(), name="student-curriculum"),

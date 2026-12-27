@@ -1,0 +1,519 @@
+"""A school's own pages: ask for an account, add learners and teachers, and follow the learners who agreed."""
+
+from datetime import timedelta
+
+from django.db import IntegrityError
+from django.db.models import Avg, Case, Count, IntegerField, Max, Q, When
+from django.http import HttpResponse
+from django.shortcuts import get_object_or_404
+from django.utils import timezone
+from drf_spectacular.types import OpenApiTypes
+from drf_spectacular.utils import extend_schema
+from openpyxl import Workbook
+from openpyxl.styles import Font
+from rest_framework import serializers
+from rest_framework.exceptions import APIException, PermissionDenied
+from rest_framework.permissions import IsAuthenticated
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from .course_upload import XLSX_TYPE
+from .live_students import student_progress
+from .models import Enrollment, StudentRecord
+from .school_account_models import SchoolAccount, SchoolLearner, SchoolStaff
+from .services import school_accounts
+from .services.school_accounts import SchoolAccountError
+from .student_curriculum import COURSE_LEVELS
+from .student_page_models import StudentPageView
+from .student_views import StudentAPIView
+from .tutor_academic_models import TutorAcademicRecord
+from .tutor_application_views import ApplicantAuthentication
+
+PER_PAGE = 50
+ACTIVE = timedelta(days=7)
+ALL_LEVELS = ("Grade 7", *COURSE_LEVELS)
+Shares = SchoolLearner.Status
+
+
+class NotAllowed(APIException):
+    status_code = 409
+
+
+class SchoolAPIView(APIView):
+    """For any verified sign-in. A school's staff need no student record."""
+
+    authentication_classes = (ApplicantAuthentication,)
+    permission_classes = (IsAuthenticated,)
+
+    def finalize_response(self, request, response, *args, **kwargs):
+        response = super().finalize_response(request, response, *args, **kwargs)
+        response["Cache-Control"] = "private, no-store"
+        return response
+
+    def handle_exception(self, exc):
+        return super().handle_exception(NotAllowed(str(exc)) if isinstance(exc, SchoolAccountError) else exc)
+
+    def person(self, *, manager=False) -> SchoolStaff:
+        person = school_accounts.staff_member(self.request.user.id, self.request.user.email)
+        if person is None or (manager and person.role != SchoolStaff.Role.MANAGER):
+            raise PermissionDenied("Your school account does not allow this.")
+        return person
+
+
+def visible_learners(person: SchoolStaff):
+    """A manager sees the whole list. A teacher sees only learners who agreed, in the teacher's grades."""
+    learners = SchoolLearner.objects.filter(account=person.account).filter(Q(student=None) | Q(student__is_active=True))
+    if person.role == SchoolStaff.Role.MANAGER:
+        return learners
+    learners = learners.filter(status=Shares.AGREED)
+    return learners.filter(student__academic_level__in=person.levels) if person.levels else learners
+
+
+def figures(students) -> dict[int, dict]:
+    """The same few figures for each learner, in four questions to the database however many there are."""
+    found: dict[int, dict] = {}
+    for row in (
+        TutorAcademicRecord.objects.filter(booking__student__in=students)
+        .order_by()
+        .values("booking__student")
+        .annotate(
+            mark=Avg("score"),
+            marked=Count("score"),
+            attended=Count("pk", filter=Q(attendance="attended")),
+            missed=Count("pk", filter=Q(attendance="missed")),
+        )
+    ):
+        found.setdefault(row["booking__student"], {}).update(
+            mark=None if row["mark"] is None else round(row["mark"]),
+            marked=row["marked"],
+            attended=row["attended"],
+            missed=row["missed"],
+        )
+    for row in (
+        Enrollment.objects.filter(student__in=students, status__in=("active", "completed"))
+        .order_by()
+        .values("student")
+        .annotate(progress=Avg("progress_percent"), courses=Count("pk"))
+    ):
+        found.setdefault(row["student"], {}).update(progress=round(row["progress"]), courses=row["courses"])
+    for pk, seen in (
+        StudentPageView.objects.filter(student__in=students)
+        .order_by()
+        .values("student")
+        .annotate(seen=Max("last_seen_at"))
+        .values_list("student", "seen")
+    ):
+        found.setdefault(pk, {})["last_seen"] = seen
+    return found
+
+
+class LearnerRowSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    name = serializers.CharField()
+    class_name = serializers.CharField(allow_blank=True)
+    status = serializers.ChoiceField(choices=Shares.choices)
+    # Only the address the school typed itself. A learner who joined with the link shares no address.
+    email = serializers.CharField(allow_blank=True)
+    student_number = serializers.CharField(allow_blank=True)
+    level = serializers.CharField(allow_blank=True)
+    curriculum = serializers.CharField(allow_blank=True)
+    mark = serializers.IntegerField(allow_null=True)
+    marked = serializers.IntegerField()
+    attended = serializers.IntegerField()
+    missed = serializers.IntegerField()
+    progress = serializers.IntegerField(allow_null=True)
+    courses = serializers.IntegerField()
+    last_seen = serializers.DateTimeField(allow_null=True)
+
+
+def learner_rows(learners) -> list[dict]:
+    learners = list(learners)
+    known = figures([link.student_id for link in learners if link.status == Shares.AGREED])
+    rows = []
+    for link in learners:
+        student: StudentRecord | None = link.student if link.status == Shares.AGREED else None
+        rows.append(
+            {
+                "id": link.pk,
+                "name": f"{student.first_name} {student.last_name}".strip() if student else link.name,
+                "class_name": link.class_name,
+                "status": link.status,
+                "email": link.email if link.added_by_school else "",
+                "student_number": (student.student_number or "") if student else "",
+                "level": student.academic_level if student else "",
+                "curriculum": student.get_curriculum_display() if student else "",
+                **{"mark": None, "marked": 0, "attended": 0, "missed": 0, "progress": None, "courses": 0},
+                "last_seen": None,
+                **(known.get(student.pk, {}) if student else {}),
+            }
+        )
+    return rows
+
+
+class SchoolStateSerializer(serializers.Serializer):
+    state = serializers.ChoiceField(choices=("none", "waiting", "refused", "open"))
+    school = serializers.CharField(required=False)
+    place = serializers.CharField(required=False)
+    name = serializers.CharField(required=False)
+    role = serializers.ChoiceField(choices=SchoolStaff.Role.choices, required=False)
+    levels = serializers.ListField(child=serializers.CharField(), required=False)
+    join_code = serializers.CharField(required=False)
+    counts = serializers.DictField(required=False)
+    grades = serializers.ListField(child=serializers.DictField(), required=False)
+
+
+class SchoolView(SchoolAPIView):
+    @extend_schema(responses=SchoolStateSerializer)
+    def get(self, request):
+        person = school_accounts.staff_member(request.user.id, request.user.email)
+        if person is None:
+            asked = SchoolAccount.objects.filter(applicant_id=request.user.id).select_related("school").first()
+            if asked is None:
+                return Response({"state": "none"})
+            state = "waiting" if asked.status == SchoolAccount.Status.WAITING else "refused"
+            return Response({"state": state, "school": asked.school.name, "place": asked.school.place})
+        learners = visible_learners(person)
+        agreed = learners.filter(status=Shares.AGREED)
+        marks = TutorAcademicRecord.objects.filter(booking__student__in=agreed.values("student"), score__isnull=False)
+        courses = Enrollment.objects.filter(student__in=agreed.values("student"), status__in=("active", "completed"))
+        active = StudentPageView.objects.filter(
+            student__in=agreed.values("student"), last_seen_at__gte=timezone.now() - ACTIVE
+        )
+        mark, progress = marks.aggregate(n=Avg("score"))["n"], courses.aggregate(n=Avg("progress_percent"))["n"]
+        manager = person.role == SchoolStaff.Role.MANAGER
+        grades = agreed.order_by().values("student__academic_level").annotate(n=Count("pk"))
+        order = {level: place for place, level in enumerate(ALL_LEVELS)}
+        return Response(
+            {
+                "state": "open",
+                "school": person.account.school.name,
+                "place": person.account.school.place,
+                "name": person.name,
+                "role": person.role,
+                "levels": person.levels,
+                **({"join_code": person.account.join_code} if manager else {}),
+                "counts": {
+                    "agreed": agreed.count(),
+                    "waiting": learners.filter(status=Shares.WAITING).count(),
+                    "stopped": learners.filter(status=Shares.STOPPED).count(),
+                    "active": active.values("student").distinct().count(),
+                    "mark": None if mark is None else round(mark),
+                    "progress": None if progress is None else round(progress),
+                },
+                "grades": sorted(
+                    ({"level": row["student__academic_level"], "learners": row["n"]} for row in grades),
+                    key=lambda row: order.get(row["level"], len(order)),
+                ),
+            }
+        )
+
+
+class SchoolApplySerializer(serializers.Serializer):
+    school_code = serializers.CharField(max_length=40)
+    name = serializers.CharField(min_length=2, max_length=120)
+    position = serializers.CharField(min_length=2, max_length=80)
+    phone = serializers.RegexField(r"^\+?[0-9 ()-]{7,30}$", max_length=30)
+    # The school answers for having its parents' permission. Each learner is still asked too.
+    permission = serializers.BooleanField()
+
+    def validate_permission(self, value):
+        if not value:
+            raise serializers.ValidationError("Confirm that you act for the school and have permission.")
+        return value
+
+
+class SchoolApplyView(SchoolAPIView):
+    @extend_schema(request=SchoolApplySerializer, responses=SchoolStateSerializer)
+    def post(self, request):
+        form = SchoolApplySerializer(data=request.data)
+        form.is_valid(raise_exception=True)
+        values = form.validated_data
+        account = school_accounts.apply(
+            request.user.id,
+            request.user.email,
+            code=values["school_code"],
+            name=values["name"],
+            position=values["position"],
+            phone=values["phone"],
+        )
+        return Response({"state": "waiting", "school": account.school.name, "place": account.school.place}, status=201)
+
+
+class SchoolJoinCodeView(SchoolAPIView):
+    @extend_schema(request=None, responses={204: None})
+    def post(self, request):
+        """A new code, when the old one reached people who are not learners of the school."""
+        school_accounts.change_join_code(self.person(manager=True).account)
+        return Response(status=204)
+
+
+class LearnerFilterSerializer(serializers.Serializer):
+    q = serializers.CharField(max_length=120, required=False, allow_blank=True, default="")
+    level = serializers.CharField(max_length=100, required=False, allow_blank=True, default="")
+    status = serializers.ChoiceField(choices=["", *Shares.values], required=False, allow_blank=True, default="")
+    page = serializers.IntegerField(min_value=1, max_value=1000, required=False, default=1)
+
+
+class LearnerInputSerializer(serializers.Serializer):
+    name = serializers.CharField(max_length=300, required=False, allow_blank=True)
+    email = serializers.CharField(max_length=300, allow_blank=True)
+    class_name = serializers.CharField(max_length=100, required=False, allow_blank=True)
+
+
+class LearnersInputSerializer(serializers.Serializer):
+    learners = LearnerInputSerializer(many=True, allow_empty=False, max_length=school_accounts.MAX_ROWS)
+
+
+class LearnersPageSerializer(serializers.Serializer):
+    learners = LearnerRowSerializer(many=True)
+    found = serializers.IntegerField()
+    page = serializers.IntegerField()
+    pages = serializers.IntegerField()
+
+
+class AddedSerializer(serializers.Serializer):
+    added = serializers.IntegerField()
+    updated = serializers.IntegerField()
+    wrong = serializers.ListField(child=serializers.CharField())
+
+
+def filtered_learners(request, person):
+    form = LearnerFilterSerializer(data=request.query_params)
+    form.is_valid(raise_exception=True)
+    wanted = form.validated_data
+    # Grade 8 before Grade 10, and learners who have not agreed last: their grade is not the school's to know.
+    grade = Case(
+        *(
+            When(status=Shares.AGREED, student__academic_level=name, then=place)
+            for place, name in enumerate(ALL_LEVELS)
+        ),
+        default=len(ALL_LEVELS),
+        output_field=IntegerField(),
+    )
+    learners = visible_learners(person).select_related("student").order_by(grade, "class_name", "name", "pk")
+    for word in wanted["q"].split()[:6]:
+        # A learner's own details are searched only once they agreed to share them.
+        shared = Q(status=Shares.AGREED) & (
+            Q(student__first_name__icontains=word)
+            | Q(student__last_name__icontains=word)
+            | Q(student__student_number__icontains=word)
+        )
+        learners = learners.filter(Q(name__icontains=word) | Q(class_name__icontains=word) | shared)
+    if wanted["level"]:
+        learners = learners.filter(status=Shares.AGREED, student__academic_level=wanted["level"])
+    if wanted["status"]:
+        learners = learners.filter(status=wanted["status"])
+    return learners, wanted["page"]
+
+
+class SchoolLearnersView(SchoolAPIView):
+    @extend_schema(
+        operation_id="v1_school_learners_list", parameters=[LearnerFilterSerializer], responses=LearnersPageSerializer
+    )
+    def get(self, request):
+        learners, page = filtered_learners(request, self.person())
+        found = learners.count()
+        pages = max(1, -(-found // PER_PAGE))
+        page = min(page, pages)
+        rows = learner_rows(learners[(page - 1) * PER_PAGE : page * PER_PAGE])
+        return Response(
+            {"learners": LearnerRowSerializer(rows, many=True).data, "found": found, "page": page, "pages": pages}
+        )
+
+    @extend_schema(request=LearnersInputSerializer, responses=AddedSerializer)
+    def post(self, request):
+        person = self.person(manager=True)
+        form = LearnersInputSerializer(data=request.data)
+        form.is_valid(raise_exception=True)
+        return Response(school_accounts.add_learners(person.account, form.validated_data["learners"]))
+
+
+class LearnerDetailSerializer(serializers.Serializer):
+    learner = LearnerRowSerializer()
+    classes = serializers.ListField(child=serializers.DictField())
+    courses = serializers.ListField(child=serializers.DictField())
+
+
+class SchoolLearnerView(SchoolAPIView):
+    @extend_schema(responses=LearnerDetailSerializer)
+    def get(self, request, pk):
+        links = visible_learners(self.person()).filter(status=Shares.AGREED).select_related("student")
+        link = get_object_or_404(links, pk=pk)
+        classes, courses = student_progress(link.student, timezone.now())
+        return Response(
+            {"learner": LearnerRowSerializer(learner_rows([link])[0]).data, "classes": classes, "courses": courses}
+        )
+
+    @extend_schema(responses={204: None})
+    def delete(self, request, pk):
+        """Take a learner off the school's list. Their own account stays as it is."""
+        get_object_or_404(SchoolLearner, account=self.person(manager=True).account, pk=pk).delete()
+        return Response(status=204)
+
+
+EXCEL = (
+    ("Name", "name"),
+    ("Class", "class_name"),
+    ("Student number", "student_number"),
+    ("Curriculum", "curriculum"),
+    ("Grade or level", "level"),
+    ("Sharing", "sharing"),
+    ("Average class mark %", "mark"),
+    ("Classes marked", "marked"),
+    ("Classes attended", "attended"),
+    ("Classes missed", "missed"),
+    ("Courses", "courses"),
+    ("Average course progress %", "progress"),
+    ("Last on the website", "seen"),
+)
+
+
+class SchoolLearnersExcelView(SchoolAPIView):
+    @extend_schema(parameters=[LearnerFilterSerializer], responses={(200, XLSX_TYPE): OpenApiTypes.BINARY})
+    def get(self, request):
+        learners, _ = filtered_learners(request, self.person())
+        book = Workbook()
+        sheet = book.active
+        sheet.title = "Learners"
+        sheet.append([heading for heading, _ in EXCEL])
+        for cell in sheet[1]:
+            cell.font = Font(bold=True)
+            sheet.column_dimensions[cell.column_letter].width = len(str(cell.value)) + 4
+        sheet.column_dimensions["A"].width = 32
+        sheet.freeze_panes = "A2"
+        for number, row in enumerate(learner_rows(learners), 2):
+            row["sharing"] = Shares(row["status"]).label
+            row["seen"] = f"{timezone.localtime(row['last_seen']):%Y-%m-%d}" if row["last_seen"] else ""
+            for column, (_, field) in enumerate(EXCEL, 1):
+                cell = sheet.cell(number, column, row[field])
+                if isinstance(row[field], str):
+                    # A name that starts with "=" must stay text and never run as a formula.
+                    cell.data_type = "s"
+        response = HttpResponse(content_type=XLSX_TYPE)
+        response["Content-Disposition"] = f'attachment; filename="learners-{timezone.localdate()}.xlsx"'
+        book.save(response)
+        return response
+
+
+class StaffInputSerializer(serializers.Serializer):
+    name = serializers.CharField(min_length=2, max_length=120)
+    email = serializers.EmailField(max_length=254)
+    role = serializers.ChoiceField(choices=SchoolStaff.Role.choices)
+    levels = serializers.ListField(
+        child=serializers.ChoiceField(choices=ALL_LEVELS), required=False, default=list, max_length=len(ALL_LEVELS)
+    )
+
+
+class StaffSerializer(serializers.ModelSerializer):
+    signed_in = serializers.SerializerMethodField()
+    you = serializers.SerializerMethodField()
+
+    class Meta:
+        model = SchoolStaff
+        fields = ("id", "name", "email", "role", "levels", "signed_in", "you")
+
+    def get_signed_in(self, person) -> bool:
+        return person.supabase_user_id is not None
+
+    def get_you(self, person) -> bool:
+        return person.pk == self.context.get("you")
+
+
+class SchoolStaffView(SchoolAPIView):
+    @extend_schema(responses=StaffSerializer(many=True))
+    def get(self, request):
+        person = self.person(manager=True)
+        return Response(StaffSerializer(person.account.staff.all(), many=True, context={"you": person.pk}).data)
+
+    @extend_schema(request=StaffInputSerializer, responses=StaffSerializer)
+    def post(self, request):
+        person = self.person(manager=True)
+        form = StaffInputSerializer(data=request.data)
+        form.is_valid(raise_exception=True)
+        added = school_accounts.add_teacher(person.account, **form.validated_data)
+        return Response(StaffSerializer(added, context={"you": person.pk}).data, status=201)
+
+
+class SchoolStaffMemberView(SchoolAPIView):
+    @extend_schema(responses={204: None})
+    def delete(self, request, pk):
+        person = self.person(manager=True)
+        school_accounts.remove_staff(person.account, pk, person)
+        return Response(status=204)
+
+
+# The learner's side
+
+
+class SharingSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    school = serializers.CharField()
+    place = serializers.CharField()
+    status = serializers.ChoiceField(choices=Shares.choices)
+
+
+class SharingAnswerSerializer(serializers.Serializer):
+    id = serializers.IntegerField(required=False)
+    code = serializers.CharField(max_length=40, required=False)
+    agrees = serializers.BooleanField()
+
+
+class CodeSerializer(serializers.Serializer):
+    code = serializers.CharField(max_length=40)
+
+
+class SchoolNameSerializer(serializers.Serializer):
+    school = serializers.CharField()
+    place = serializers.CharField()
+
+
+class StudentSchoolSharingView(StudentAPIView):
+    """The learner decides which schools see their progress, and can stop at any time."""
+
+    def handle_exception(self, exc):
+        return super().handle_exception(NotAllowed(str(exc)) if isinstance(exc, SchoolAccountError) else exc)
+
+    def _state(self):
+        return Response(
+            [
+                {
+                    "id": link.pk,
+                    "school": link.account.school.name,
+                    "place": link.account.school.place,
+                    "status": link.status,
+                }
+                for link in school_accounts.links_for(self.student)
+            ]
+        )
+
+    @extend_schema(responses=SharingSerializer(many=True))
+    def get(self, request):
+        return self._state()
+
+    @extend_schema(request=SharingAnswerSerializer, responses=SharingSerializer(many=True))
+    def post(self, request):
+        form = SharingAnswerSerializer(data=request.data)
+        form.is_valid(raise_exception=True)
+        values = form.validated_data
+        try:
+            if values.get("id"):
+                school_accounts.answer(self.student, values["id"], agrees=values["agrees"])
+            elif values.get("code") and values["agrees"]:
+                school_accounts.join(self.student, values["code"])
+            else:
+                raise serializers.ValidationError({"detail": "Choose a school."})
+        except IntegrityError as exc:
+            raise SchoolAccountError("Contact Amaris: another account already uses your place at this school.") from exc
+        return self._state()
+
+
+class StudentSchoolCodeView(StudentAPIView):
+    @extend_schema(parameters=[CodeSerializer], responses=SchoolNameSerializer)
+    def get(self, request):
+        """Which school a code belongs to, so that the learner knows before they agree."""
+        form = CodeSerializer(data=request.query_params)
+        form.is_valid(raise_exception=True)
+        account = school_accounts.account_for_code(form.validated_data["code"])
+        if account is None:
+            return Response({"detail": "This code does not work."}, status=404)
+        return Response({"school": account.school.name, "place": account.school.place})

@@ -1407,4 +1407,5 @@ from . import (  # noqa: E402
     math_correction_notification_admin,  # noqa: F401
     parent_report_admin,  # noqa: F401
     register_admin,  # noqa: F401
+    school_account_admin,  # noqa: F401
 )

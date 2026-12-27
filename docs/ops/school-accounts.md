@@ -1,0 +1,30 @@
+# School accounts
+
+A school asks for an account at `/schools`, manages it at `/school`, and sees a learner's progress only after that
+learner agrees. Code: `backend/content/services/school_accounts.py` (the rules) and `school_account_views.py`.
+
+## Approving a school
+
+1. Super admins get an email when a school asks. Open **School accounts** in the Amaris admin.
+2. Telephone the school on a number you found yourself, not only the one in the request. Check that the person works
+   there and may act for the school.
+3. Tick the school and choose **Approve**. The person becomes its manager and gets an email.
+4. **Refuse a request, or stop an open account** closes the school's view at once. Learners keep their own accounts.
+
+## What each person can do
+
+| Person | Sees | Changes |
+| --- | --- | --- |
+| Manager | Learners who agreed, and the names on the school's list | Learners, teachers, the join link |
+| Teacher | Learners who agreed, in the teacher's grades | Nothing |
+| Learner | The schools that ask, in their learning profile | Agrees, or stops at any time |
+
+Schools never see payments, messages, cell numbers, or an email address that they did not type themselves.
+A school adds learners with its join link or a pasted list of up to 500 lines. Learners on a pasted list are not
+emailed; they are asked on their dashboard. For learners under 18 the school states that it has a parent's permission,
+and the learner is told to ask a parent first.
+
+## Release
+
+Migration `0071` only adds tables. The website and the jobs both need the new image. There are no new settings.
+`frontend/e2e/school_accounts.py` tests the whole journey in a browser with made-up people.

@@ -325,7 +325,7 @@ def _events(student, before, assistant):
     return found
 
 
-def _progress(student, now):
+def student_progress(student, now):
     held = (
         LiveClassBooking.objects.filter(student=student, status__in=(Status.CONFIRMED, Status.COMPLETED))
         .select_related("slot__tutor", "academic_record")
@@ -376,7 +376,7 @@ def live_student(student, before=None):
     }
     if before:
         return result
-    classes, courses = _progress(student, now)
+    classes, courses = student_progress(student, now)
     last = max(
         (at for at in (_latest_actions([student.pk]).get(student.pk, (None,))[0], _last_seen(student)) if at),
         default=None,

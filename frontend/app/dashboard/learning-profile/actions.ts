@@ -2,7 +2,7 @@
 
 import { redirect } from "next/navigation";
 import { requireVerifiedStudent } from "@/lib/auth";
-import { answerNewYear, getStudentCurriculum, saveStudentCurriculum, saveStudentSchool } from "@/lib/student-api";
+import { answerNewYear, answerSchool, getStudentCurriculum, saveStudentCurriculum, saveStudentSchool } from "@/lib/student-api";
 import { registrationDetails, schoolCode } from "@/lib/student-registration";
 import { offeredCurriculum } from "@/lib/student-curriculum";
 
@@ -46,4 +46,14 @@ export async function changeSchool(form: FormData): Promise<never> {
   const saved = await saveStudentSchool(name.data, schoolCode(form.get("schoolCode"))).then(() => true, () => false);
   if (!saved) reject("Your school could not be saved. Please try again.");
   redirect(`${path}?school=saved`);
+}
+
+/** The student decides whether a school sees their progress. Only their own answer changes it. */
+export async function answerSchoolSharing(form: FormData): Promise<never> {
+  await requireVerifiedStudent(path);
+  const id = Number(form.get("school"));
+  if (!Number.isSafeInteger(id) || id <= 0) reject("Choose a school.");
+  const saved = await answerSchool({ id, agrees: form.get("answer") === "agree" }).then(() => true, () => false);
+  if (!saved) reject("Your answer could not be saved. Please try again.");
+  redirect(`${path}#schools`);
 }
