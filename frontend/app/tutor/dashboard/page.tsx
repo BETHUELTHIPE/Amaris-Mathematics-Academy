@@ -228,7 +228,7 @@ async function TutorDashboardContent({ notices }: { notices: DashboardSearch }) 
                   </div>
                   <p className="mt-3 flex items-center gap-2 text-sm text-[#60708a]"><CalendarDays className="size-4" />{formatSessionTime(booking.starts_at)}</p>
                   <p className="mt-2 text-sm text-[#60708a]">Booking {booking.reference} · R{booking.amount}</p>
-                  {booking.student_email && <p className="mt-3 text-sm text-[#263852]">Student: {booking.student_name} · {booking.student_email}</p>}
+                  {booking.student_email && <p className="mt-3 text-sm text-[#263852]">{booking.school_teacher ? "School teacher in training" : "Student"}: {booking.student_name} · {booking.student_email}</p>}
                   {booking.zoom_join_url && (
                     <a href={booking.zoom_join_url} target="_blank" rel="noopener noreferrer" className="mt-5 inline-flex min-h-11 items-center gap-2 rounded-full bg-[#0b2a5b] px-5 text-sm font-bold text-white">
                       <Video className="size-4" /> Open Zoom class

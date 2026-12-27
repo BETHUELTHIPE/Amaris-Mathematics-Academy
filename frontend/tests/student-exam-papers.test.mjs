@@ -22,7 +22,8 @@ const vite = await createServer({ cacheDir: `node_modules/.vite/test-${process.p
     },
     load(id) {
       if (!id.startsWith("\0exam-papers:")) return;
-      if (id.endsWith("student-api")) return `export async function getStudentCurriculum() {
+      if (id.endsWith("student-api")) return `export const isSchoolTeacher = async () => false;
+export async function getStudentCurriculum() {
         const result = globalThis.__amarisExamPapersTest.scope;
         if (result === undefined) throw new Error("fixture profile outage");
         return result;

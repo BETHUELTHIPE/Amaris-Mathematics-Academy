@@ -13,7 +13,7 @@ from openpyxl.styles import Font
 
 from .admin import EnrollmentInline, PaymentInline, TimeStampedAdmin
 from .course_upload import XLSX_TYPE
-from .models import Enrollment, LiveClassBooking, School, StudentPastGrade, StudentRecord, TutorRecord
+from .models import Enrollment, LiveClassBooking, School, SchoolTeacher, StudentPastGrade, StudentRecord, TutorRecord
 from .payment_models import StudentAlert
 from .school_list import school_search_text
 from .services.registration import email_number
@@ -151,7 +151,9 @@ class SchoolAdmin(admin.ModelAdmin):
 
     def get_queryset(self, request):
         # Counted first, because the usual order of this list needs the count.
-        counted = School.objects.annotate(student_count=_count(StudentRecord.objects.all(), "school"))
+        counted = School.objects.annotate(
+            student_count=_count(StudentRecord.objects.filter(is_teacher=False), "school")
+        )
         return counted.order_by(*self.get_ordering(request))
 
     def get_search_results(self, request, queryset, search_term):
@@ -200,6 +202,7 @@ class StudentRecordAdmin(RegisterAdmin):
     )
     readonly_fields = ("student_number", "supabase_user_id", "email", "created_at", "updated_at")
     autocomplete_fields = ("school",)
+    lists_teachers = False
     inlines = (PastGradeInline, EnrollmentInline, PaymentInline)
     export_columns = (
         ("Student number", "student_number"),
@@ -221,15 +224,15 @@ class StudentRecordAdmin(RegisterAdmin):
 
     def get_queryset(self, request):
         enrolled = Enrollment.objects.filter(status__in=(Enrollment.Status.ACTIVE, Enrollment.Status.COMPLETED))
-        return (
-            super()
-            .get_queryset(request)
-            .select_related("school")
-            .annotate(
-                course_count=_count(enrolled, "student"),
-                class_count=_count(_classes(), "student"),
-                emailed_at=_emailed_at("student"),
-            )
+        people = super().get_queryset(request)
+        # Learners and teachers have a register each. Boxes that pick a student, and links to one record, find both.
+        name = f"content_{self.model._meta.model_name}_"
+        if request.resolver_match and request.resolver_match.url_name in (f"{name}changelist", f"{name}export"):
+            people = people.filter(is_teacher=self.lists_teachers)
+        return people.select_related("school").annotate(
+            course_count=_count(enrolled, "student"),
+            class_count=_count(_classes(), "student"),
+            emailed_at=_emailed_at("student"),
         )
 
     @admin.display(description="student number", ordering="student_number")
@@ -279,6 +282,22 @@ class StudentRecordAdmin(RegisterAdmin):
 
     def active_word(self, student):
         return "Yes" if student.is_active else "No"
+
+
+@admin.register(SchoolTeacher)
+class SchoolTeacherAdmin(StudentRecordAdmin):
+    """School teachers in training, with the grade or level that each one works in at the moment."""
+
+    lists_teachers = True
+    list_display = tuple(field for field in StudentRecordAdmin.list_display if field != "is_adult")
+    export_columns = (
+        ("Teacher number", "student_number"),
+        *(column for column in StudentRecordAdmin.export_columns[1:] if column[1] != "adult_word"),
+    )
+
+    @admin.display(description="teacher number", ordering="student_number")
+    def number(self, teacher):
+        return super().number(teacher)
 
 
 class WorkingFilter(admin.SimpleListFilter):

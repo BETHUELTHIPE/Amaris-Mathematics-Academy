@@ -114,11 +114,12 @@ def _snapshot(row, *, lock=False):
         activities = activities.select_for_update(of=("self",))
     activity = activities.filter(pk=row.activity_id, student=row.student).first()
     scope = student_scope(row.student)
-    if (
-        activity is None
-        or scope is None
+    if activity is None or activity.photo is None:
+        raise CorrectionRejected("wrong_activity")
+    # A teacher may have changed to another grade since they asked, when this was checked too.
+    if not row.student.is_teacher and (
+        scope is None
         or not scope.allows_activity(activity.track, activity.level)
-        or activity.photo is None
         or (activity.photo.curriculum, activity.photo.grade) != (scope.curriculum, scope.grade_key)
     ):
         raise CorrectionRejected("wrong_activity")

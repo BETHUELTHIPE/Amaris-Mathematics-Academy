@@ -4,6 +4,7 @@ import Link from "next/link";
 import {
   ArrowRight,
   BookOpen,
+  Calculator,
   CalendarDays,
   CheckCircle2,
   FileText,
@@ -21,7 +22,7 @@ import { StudentWorkflowVisuals } from "@/components/site/student-workflow-visua
 import { StudentCurriculumContext } from "@/components/site/student-curriculum-context";
 import { NewYearGrade } from "@/components/site/new-year-grade";
 import { SchoolRequests } from "@/components/site/school-sharing";
-import { getNewYear, getSchoolSharing, getStudentCurriculum, getStudentNumber } from "@/lib/student-api";
+import { getNewYear, getSchoolSharing, getStudentCurriculum, getStudentNumber, isSchoolTeacher } from "@/lib/student-api";
 import { getStudentCourses, getStudentOrders, getStudentVideoRequests } from "@/lib/student-api";
 
 export const dynamic = "force-dynamic";
@@ -242,17 +243,19 @@ export default async function DashboardPage({ searchParams }: {
   const user = await requireVerifiedStudent("/dashboard");
   const firstName = user.firstName;
   const profileSaved = user.emailVerified;
-  const [{ courses_page, videos_page }, scope, studentNumber, newYear, schools] = await Promise.all([
+  const [{ courses_page, videos_page }, scope, studentNumber, newYear, schools, teacher] = await Promise.all([
     searchParams, getStudentCurriculum().catch(() => undefined), getStudentNumber().catch(() => null),
     getNewYear().catch(() => null), getSchoolSharing().catch(() => []),
+    isSchoolTeacher(),
   ]);
   return <StudentDashboardShell
     active="overview"
     title={`Welcome, ${firstName}.`}
-    description="Pick up a lesson, explore a course, and keep your work in one place."
+    description={teacher ? "Request a training video, book a live session and work with the AI Tutor, for every grade you teach."
+      : "Pick up a lesson, explore a course, and keep your work in one place."}
     headerDetails={
       <section aria-label="Your contact details" className="mt-4 min-w-0 rounded-xl bg-white px-4 pb-4 pt-1">
-        <StudentContactDetails student={user} number={studentNumber} columns />
+        <StudentContactDetails student={user} number={studentNumber} teacher={teacher} columns />
       </section>
     }
     headerAside={
@@ -263,7 +266,7 @@ export default async function DashboardPage({ searchParams }: {
           className={`${styles.action} inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-[#ffda8b] px-4 py-2.5 text-center text-sm font-bold text-[#0b2347] hover:bg-[#ffe8b6] focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-white sm:w-fit`}
         >
           <CalendarDays aria-hidden="true" className="size-5 shrink-0" />
-          Book an online class
+          {teacher ? "Book a live session" : "Book an online class"}
         </Link>
         <Link
           href="/request-a-video"
@@ -271,8 +274,16 @@ export default async function DashboardPage({ searchParams }: {
           className={`${styles.action} inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-xl border border-[#d9e7fc] bg-white px-4 py-2.5 text-center text-sm font-bold text-[#0b2347] hover:bg-[#edf4ff] focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-white sm:w-fit`}
         >
           <Video aria-hidden="true" className="size-5 shrink-0" />
-          Request a topic video
+          {teacher ? "Request a training video" : "Request a topic video"}
         </Link>
+        {teacher && <Link
+          href="/dashboard/ai-math-tutor"
+          prefetch={false}
+          className={`${styles.action} inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-xl border border-[#d9e7fc] bg-white px-4 py-2.5 text-center text-sm font-bold text-[#0b2347] hover:bg-[#edf4ff] focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-white sm:w-fit`}
+        >
+          <Calculator aria-hidden="true" className="size-5 shrink-0" />
+          Open the AI Tutor
+        </Link>}
         <div className={`inline-flex max-w-full self-start items-center gap-2 rounded-xl px-3 py-2 text-left text-sm font-semibold leading-5 md:self-end ${profileSaved ? "bg-[#daf5ec] text-[#13715f]" : "bg-[#fff3d6] text-[#7b5710]"}`}>
           {profileSaved ? <CheckCircle2 className="size-4" /> : <ShieldCheck className="size-4" />}
           {profileSaved ? "Email verified · profile active" : "Email verified"}
@@ -282,7 +293,7 @@ export default async function DashboardPage({ searchParams }: {
   >
     <NewYearGrade newYear={newYear} />
     <SchoolRequests schools={schools} />
-    <StudentCurriculumContext scope={scope} />
+    <StudentCurriculumContext scope={scope} teacher={teacher} />
     <Suspense fallback={<p role="status" className="mb-4 min-h-24 rounded-2xl border border-[#dce4ef] bg-white p-4 text-sm text-[#465e7d] sm:p-5">Loading your live classes…</p>}>
       <StudentLiveClasses />
     </Suspense>

@@ -77,7 +77,8 @@ def sources(row):
     ):
         raise TopicLessonRejected("Topic entitlement unavailable")
     scope = student_scope(row.student)
-    if scope is None or not scope.allows_topic(row.topic_request):
+    # A teacher may have changed to another grade since they asked, when this was checked too.
+    if not row.student.is_teacher and (scope is None or not scope.allows_topic(row.topic_request)):
         raise TopicLessonRejected("Topic entitlement unavailable")
     curriculum, archive = topic_sources(row.topic_request)
     if (

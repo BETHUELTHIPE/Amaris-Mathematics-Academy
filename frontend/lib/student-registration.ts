@@ -11,6 +11,7 @@ import { studentCurriculum } from "./student-curriculum";
 export const mobilePattern = "\\+?(?:[ \\(\\)\\-]*[0-9]){7,15}[ \\(\\)\\-]*";
 export const mobileMessage = "Enter a valid cell number, for example 071 234 5678.";
 export const institutionHint = "Type part of the name and choose your school. Not on the list? Write its full name. Not at a school? Write “Private learner”.";
+export const teacherSchoolHint = "Type part of the name and choose it. Not on the list? Write its full name.";
 
 /** The code of a school picked from the list, or empty when the name was typed. The student API checks it again. */
 export function schoolCode(value: unknown): string {
@@ -51,6 +52,9 @@ export function parseParentDetails(
   if (email.data === studentEmail.trim().toLowerCase()) return { error: "Give your parent’s own email address, not yours." };
   return { value: { is_adult: answers.adult, parent_name: name.data, parent_email: email.data } };
 }
+
+/** A school teacher is an adult, and nobody gets reports about them. */
+export const teacherParentDetails: ParentDetails = { is_adult: true, parent_name: "", parent_email: "" };
 
 /** The same, read from the registration form. */
 export function parentDetailsFromForm(form: FormData, studentEmail: string) {

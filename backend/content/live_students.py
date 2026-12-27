@@ -166,7 +166,7 @@ def _person(student):
         "number": student.student_number or "",
         "email": student.email,
         "mobile": student.mobile,
-        "grade": student.academic_level,
+        "grade": f"Teacher, {student.academic_level}" if student.is_teacher else student.academic_level,
         "curriculum": student.get_curriculum_display(),
     }
 

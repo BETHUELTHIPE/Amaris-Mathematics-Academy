@@ -599,6 +599,13 @@ class StudentRecord(TimeStampedModel):
     is_active = models.BooleanField(default=True)
     # Empty until the student has answered. A learner under 18 must give a parent's address.
     is_adult = models.BooleanField("18 or older", blank=True, null=True)
+    # A school teacher who trains with us, and not someone who works for the academy or follows learners for a school.
+    is_teacher = models.BooleanField(
+        "school teacher in training",
+        default=False,
+        db_default=False,
+        help_text="Uses everything a student uses, and may change the grade or level at any time.",
+    )
 
     class Meta:
         ordering = ["last_name", "first_name"]
@@ -613,7 +620,8 @@ class StudentRecord(TimeStampedModel):
     def assign_number(self):
         """Give this student their number once. It never changes afterwards."""
         if not self.student_number:
-            self.student_number = register_number("STU", self.created_at, self.pk)
+            prefix = "TCH" if self.is_teacher else "STU"
+            self.student_number = register_number(prefix, self.created_at, self.pk)
             type(self).objects.filter(pk=self.pk).update(student_number=self.student_number)
 
     def clean(self):
@@ -622,7 +630,17 @@ class StudentRecord(TimeStampedModel):
             raise ValidationError({"academic_level": "Select a level for this curriculum."})
 
     def __str__(self) -> str:
-        return f"{self.first_name} {self.last_name} ({self.email})"
+        name = f"{self.first_name} {self.last_name} ({self.email})"
+        return f"{name}, school teacher" if self.is_teacher else name
+
+
+class SchoolTeacher(StudentRecord):
+    """The register of school teachers in training. The same records, listed apart from the learners."""
+
+    class Meta:
+        proxy = True
+        verbose_name = "school teacher"
+        verbose_name_plural = "school teachers in training"
 
 
 class StudentPastGrade(models.Model):

@@ -325,9 +325,15 @@ export async function schoolForCode(code: string): Promise<{ school: string; pla
 
 /** The unique number the academy gave this student when they registered. */
 export const getStudentNumber = cache(async (): Promise<string | null> => {
-  const payload = await studentRead<{ student_number?: unknown }>("number");
+  const payload = await registeredAs();
   return typeof payload.student_number === "string" ? payload.student_number : null;
 });
+
+const registeredAs = cache(() => studentRead<{ student_number?: unknown; is_teacher?: unknown }>("number"));
+
+/** A school teacher in training uses the same pages as a student. Only words and the choice of grade differ. */
+export const isSchoolTeacher = cache(async (): Promise<boolean> =>
+  registeredAs().then(payload => payload.is_teacher === true, () => false));
 
 /** Who gets this student's progress reports. */
 export type StudentParent = {

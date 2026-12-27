@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { getStudentCurriculum } from "@/lib/student-api";
+import { getStudentCurriculum, isSchoolTeacher } from "@/lib/student-api";
 import { StudentCurriculumContext } from "@/components/site/student-curriculum-context";
 import { OfficialLibrarySources } from "@/components/library/official-library-sources";
 import { StudentDashboardShell } from "@/components/site/student-dashboard-shell";
@@ -13,14 +13,14 @@ export const metadata: Metadata = {
 
 export default async function StudentExamPapersPage() {
   await requireVerifiedStudent("/dashboard/exam-papers");
-  const scope = await getStudentCurriculum().catch(() => undefined);
+  const [scope, teacher] = await Promise.all([getStudentCurriculum().catch(() => undefined), isSchoolTeacher()]);
   return (
     <StudentDashboardShell
       active="exam-papers"
       title="Past papers & memos"
       description="Open question papers and marking guidelines for your saved curriculum and level."
     >
-      <StudentCurriculumContext scope={scope} />
+      <StudentCurriculumContext scope={scope} teacher={teacher} />
       {scope && <OfficialLibrarySources scope={scope} examOnly />}
     </StudentDashboardShell>
   );

@@ -320,6 +320,7 @@ def _deliver_one_live_class_confirmation(booking_id: UUID | None = None) -> bool
                 f"Student: {booking.student.first_name} {booking.student.last_name}",
                 f"Student email: {booking.student.email}",
                 f"Student mobile: {booking.student.mobile or 'Not provided'}",
+                *(["This is a school teacher in training, not a learner."] if booking.student.is_teacher else []),
                 *student_lines,
             ]
             if role == "student":
@@ -576,6 +577,7 @@ def _live_class_request_email(booking: LiveClassBooking, marker: str) -> tuple[s
             "A student has booked you",
             [
                 f"{booking.student.first_name} has booked you for {when}.",
+                *(["This is a school teacher in training, not a learner."] if booking.student.is_teacher else []),
                 *lines,
                 f"Please accept or decline by {until}. The time is held for this student until then.",
                 f"Accept or decline: {site}/tutor/dashboard#requests",

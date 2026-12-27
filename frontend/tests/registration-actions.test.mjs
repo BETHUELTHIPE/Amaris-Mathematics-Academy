@@ -251,6 +251,22 @@ test("a student under 18 names a parent who is not themselves, and an adult may"
   assert.equal(state.signup.options.data.parent_email, "");
 });
 
+test("a school teacher registers without a parent, in any programme but adult learning", async () => {
+  const teacher = changes => registration({ accountType: "teacher", adult: "", parentName: "", parentEmail: "", ...changes });
+  for (const [curriculum, academicLevel] of [["caps", "Grade 8"], ["ieb", "Grade 12"], ["ncv", "NCV Level 4"], ["university", "University"]]) {
+    assert.equal((await redirectUrl(registerAction, teacher({ curriculum, academicLevel }))).pathname, "/verify-email");
+    const { account_type, is_adult, parent_email, academic_level } = state.signup.options.data;
+    assert.deepEqual([account_type, is_adult, parent_email, academic_level], ["teacher", true, "", academicLevel]);
+  }
+  for (const changes of [{ curriculum: "adult", academicLevel: "Adult learner" }, { mobile: "" }, { country: "" }]) {
+    state.signup = undefined;
+    const url = await redirectUrl(registerAction, teacher(changes));
+    assert.equal(url.pathname, "/teachers/register");
+    assert.ok(url.searchParams.get("error"));
+    assert.equal(state.signup, undefined);
+  }
+});
+
 test("registration keeps CAPS, IEB and NC(V) selections distinct", async () => {
   for (const [curriculum, academicLevel] of [["caps", "Grade 10"], ["ieb", "Grade 10"], ["ncv", "NCV Level 3"]]) {
     const url = await redirectUrl(registerAction, registration({ curriculum, academicLevel }));

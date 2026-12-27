@@ -88,6 +88,12 @@ def _registered_school(payload: dict) -> School | None:
     return School.objects.filter(code=code, is_active=True).first()
 
 
+def _registers_as_teacher(payload: dict) -> bool:
+    """Whether they used the form for school teachers. It counts once, when the record is made."""
+    metadata = payload.get("user_metadata")
+    return isinstance(metadata, dict) and metadata.get("account_type") == "teacher"
+
+
 def _complete_registered_names(names: tuple[str, str]) -> bool:
     first, last = names
     return len(first) >= 2 and len(last) >= 2 and (first.casefold(), last.casefold()) != ("student", "learner")
@@ -342,7 +348,8 @@ class SupabaseStudentAuthentication(BaseAuthentication):
             with transaction.atomic():
                 created = False
                 if student is None:
-                    number = reserved_number(email)
+                    teacher = _registers_as_teacher(payload)
+                    number = None if teacher else reserved_number(email)
                     student, created = StudentRecord.objects.get_or_create(
                         supabase_user_id=user_id,
                         defaults={
@@ -351,6 +358,7 @@ class SupabaseStudentAuthentication(BaseAuthentication):
                             "last_name": last_name or "Learner",
                             "school": school,
                             "student_number": number,
+                            "is_teacher": teacher,
                             **contact,
                         },
                     )

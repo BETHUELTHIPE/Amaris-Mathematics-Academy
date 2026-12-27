@@ -4,7 +4,7 @@ import { redirect } from "next/navigation";
 import { requireVerifiedStudent } from "@/lib/auth";
 import { answerNewYear, answerSchool, getStudentCurriculum, saveStudentCurriculum, saveStudentSchool } from "@/lib/student-api";
 import { registrationDetails, schoolCode } from "@/lib/student-registration";
-import { offeredCurriculum } from "@/lib/student-curriculum";
+import { offeredCurriculum, teacherCurriculum } from "@/lib/student-curriculum";
 
 const path = "/dashboard/learning-profile";
 function reject(message: string): never {
@@ -28,6 +28,16 @@ export async function selectStudentCurriculum(form: FormData): Promise<never> {
     // displays the saved assignment and does not retry the write automatically.
   }
   if (!saved) reject("We could not confirm the change. Check the saved profile before retrying.");
+  redirect("/dashboard");
+}
+
+/** A teacher works in one grade at a time and changes it freely. The student API refuses this for a student. */
+export async function changeTeacherCurriculum(form: FormData): Promise<never> {
+  await requireVerifiedStudent(path);
+  const scope = teacherCurriculum(form.get("curriculum"), form.get("academicLevel"));
+  if (!scope) reject("Choose a curriculum and one of its available grades or levels.");
+  const saved = await saveStudentCurriculum(scope).then(() => true, () => false);
+  if (!saved) reject("Your grade or level could not be changed. Please try again.");
   redirect("/dashboard");
 }
 

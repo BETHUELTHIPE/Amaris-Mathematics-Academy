@@ -185,6 +185,7 @@ class TutorBookingResponseSerializer(serializers.Serializer):
     zoom_joined_at = serializers.DateTimeField(allow_null=True)
     answer_due = serializers.DateTimeField(allow_null=True)
     student_first_name = serializers.CharField(allow_blank=True)
+    school_teacher = serializers.BooleanField()
     decline_reason = serializers.CharField(allow_blank=True)
     recordings = ClassRecordingSerializer(many=True)
     recording_upload = serializers.BooleanField()
@@ -579,6 +580,7 @@ class TutorDashboardView(TutorOnlyAPIView):
                     "zoom_joined_at": academic_record.zoom_joined_at if academic_record else None,
                     "answer_due": booking.hold_expires_at if waiting else None,
                     "student_first_name": booking.student.first_name if waiting else "",
+                    "school_teacher": booking.student.is_teacher and (waiting or paid),
                     "decline_reason": booking.decline_reason,
                     "recordings": recording_rows(booking.watchable) if paid else [],
                     "recording_upload": can_upload(booking, now),

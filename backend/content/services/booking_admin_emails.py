@@ -47,7 +47,7 @@ def record_booking_event(booking: LiveClassBooking, event: str) -> BookingAdminE
         lines.append(f"Answered: {_time(booking.tutor_answered_at)}")
     lines += [
         "",
-        "STUDENT",
+        "SCHOOL TEACHER" if student.is_teacher else "STUDENT",
         f"Name: {student_name}",
         f"Email: {student.email}",
         f"Mobile: {student.mobile or 'Not provided'}",

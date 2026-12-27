@@ -5,8 +5,8 @@ import { z } from "zod";
 import { requireVerifiedAccount, safeRelativePath } from "@/lib/auth";
 import { parseLocation } from "@/lib/location-server";
 import { getStudentCurriculum, saveStudentCurriculum } from "@/lib/student-api";
-import { offeredCurriculum, studentCurriculum } from "@/lib/student-curriculum";
-import { missingRegistrationDetails, parentDetailsFromForm, registeredBookingName, registrationDetails, schoolCode } from "@/lib/student-registration";
+import { offeredCurriculum, studentCurriculum, teacherCurriculum } from "@/lib/student-curriculum";
+import { missingRegistrationDetails, parentDetailsFromForm, registeredBookingName, registrationDetails, schoolCode, teacherParentDetails } from "@/lib/student-registration";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 
 const actualName = (value: z.ZodString) => value
@@ -25,11 +25,15 @@ const nameSchema = z.object({
  */
 export async function completeStudentProfile(form: FormData): Promise<never> {
   const next = safeRelativePath(String(form.get("next") ?? ""));
-  const rejected = (message: string): never =>
-    redirect(`/account/complete-profile?next=${encodeURIComponent(next)}&error=${encodeURIComponent(message)}`);
+  const asTeacher = form.get("accountType") === "teacher";
+  const rejected = (message: string): never => redirect(
+    `/account/complete-profile?${asTeacher ? "as=teacher&" : ""}next=${encodeURIComponent(next)}&error=${encodeURIComponent(message)}`);
 
   const identity = await requireVerifiedAccount("/account/complete-profile");
   const missing = new Set(identity.missingDetails);
+  const savedCurriculum = missing.has("curriculum") ? await getStudentCurriculum().catch(() => null) : null;
+  // Someone who already gave a grade is registered as a learner, and only staff can change that.
+  const teacher = asTeacher && missing.has("curriculum") && !savedCurriculum;
   const parsed = nameSchema.safeParse({ firstName: form.get("firstName"), lastName: form.get("lastName") });
   if (!parsed.success) return rejected(parsed.error.issues[0].message);
   const { firstName, lastName } = parsed.data;
@@ -50,13 +54,14 @@ export async function completeStudentProfile(form: FormData): Promise<never> {
   }
   if (missing.has("curriculum")) {
     // A grade the academy already saved is kept. Only staff can change it.
-    const scope = await getStudentCurriculum().catch(() => null)
-      ?? offeredCurriculum(form.get("curriculum"), form.get("academicLevel"));
+    const scope = savedCurriculum
+      ?? (teacher ? teacherCurriculum : offeredCurriculum)(form.get("curriculum"), form.get("academicLevel"));
     if (!scope) return rejected("Choose a curriculum and a grade or level that belongs to it.");
     Object.assign(details, scope);
   }
+  if (teacher) details.account_type = "teacher";
   if (missing.has("parent")) {
-    const parent = parentDetailsFromForm(form, identity.email);
+    const parent = teacher ? { value: teacherParentDetails } : parentDetailsFromForm(form, identity.email);
     if ("error" in parent) return rejected(parent.error);
     Object.assign(details, parent.value);
   }

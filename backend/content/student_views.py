@@ -51,6 +51,7 @@ from .services.student_alerts import payment_needs_a_person
 from .student_curriculum import (
     CURRICULUM_CHOICES,
     answer_new_year,
+    change_teacher_scope,
     matching_courses,
     new_year_choices,
     pin_scope,
@@ -115,12 +116,13 @@ class StudentAPIView(APIView):
 
 class StudentNumberSerializer(serializers.Serializer):
     student_number = serializers.CharField(allow_null=True)
+    is_teacher = serializers.BooleanField()
 
 
 class StudentNumberView(StudentAPIView):
     @extend_schema(responses=StudentNumberSerializer)
     def get(self, request):
-        return Response({"student_number": self.student.student_number})
+        return Response({"student_number": self.student.student_number, "is_teacher": self.student.is_teacher})
 
 
 class StudentCurriculumSerializer(serializers.Serializer):
@@ -150,7 +152,7 @@ class StudentCurriculumView(StudentAPIView):
         serializer.is_valid(raise_exception=True)
         values = serializer.validated_data
         wanted = values["curriculum"], values["academic_level"]
-        if pin_scope(self.student, *wanted) != wanted:
+        if not change_teacher_scope(self.student, *wanted) and pin_scope(self.student, *wanted) != wanted:
             raise CurriculumAlreadyAssigned()
         return Response(values)
 
