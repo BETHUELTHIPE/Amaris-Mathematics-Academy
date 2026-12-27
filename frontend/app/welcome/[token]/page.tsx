@@ -9,8 +9,9 @@ export const dynamic = "force-dynamic";
 export const metadata: Metadata = {
   title: "Open your student account",
   robots: { index: false, follow: false },
-  // The address of this page is private, so it is not passed to any other website.
-  referrer: "no-referrer",
+  // The address of this page is private, so other websites never get it. Our own site must: without it, a form sent
+  // before the scripts have loaded is refused.
+  referrer: "same-origin",
 };
 
 export default async function WelcomePage({ params }: { params: Promise<{ token: string }> }) {

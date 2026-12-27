@@ -175,6 +175,17 @@ def uploads(head, head_context, person, django, mailbox):
     fixture.layout_fits(head)
     picture(head, "school-tutors")
 
+    # On a slow phone the learner may answer before the scripts have loaded.
+    context = head_context.browser.new_context(java_script_enabled=False, viewport={"width": 390, "height": 844})
+    page = context.new_page()
+    page.goto(link)
+    page.get_by_label("Choose a password").fill(PASSWORD)
+    page.get_by_label("Type the password again").fill(PASSWORD + "x")
+    page.locator('[name="terms"]').check(force=True)
+    page.get_by_role("button", name="Open my account").click(force=True)
+    expect(page.get_by_text("The two passwords are not the same.")).to_be_visible()
+    context.close()
+
     context, page = person("nobody", 390, 844, signed=False)
     page.goto(link)
     expect(page.get_by_role("heading", name="Welcome, Zanele")).to_be_visible()
