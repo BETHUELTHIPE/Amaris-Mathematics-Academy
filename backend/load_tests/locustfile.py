@@ -3,12 +3,14 @@ from __future__ import annotations
 import logging
 import os
 import uuid
+from itertools import count
 
 from locust import HttpUser, LoadTestShape, between, events, task
 from locust.env import Environment
 
 from load_tests.config import (
     AUTHENTICATED_REQUESTS,
+    CLIMBING_PROFILES,
     PUBLIC_REQUESTS,
     THRESHOLDS,
     TRAFFIC_STAGES,
@@ -21,11 +23,15 @@ from load_tests.config import (
     missing_full_journey_configuration,
     validate_target,
 )
+from load_tests.student_sessions import StudentSessions
 
 LOGGER = logging.getLogger(__name__)
 PROFILE = os.getenv("LOADTEST_PROFILE", "normal").strip().lower()
 if PROFILE not in TRAFFIC_STAGES:
     raise ValueError(f"Unknown LOADTEST_PROFILE {PROFILE!r}.")
+
+SIGNED_IN = PROFILE == "signed_in"
+SIGNED_IN_SESSIONS = 20
 
 ENDPOINTS = Endpoints.from_environment()
 ALLOW_WRITES = env_bool("LOADTEST_ALLOW_WRITES")
@@ -60,6 +66,7 @@ def checked_post(user: HttpUser, path: str, name: str, payload: dict[str, object
 
 
 class PublicJourneyUser(HttpUser):
+    abstract = SIGNED_IN
     weight = 6
     wait_time = between(1.0, 3.0)
 
@@ -111,6 +118,7 @@ class PublicJourneyUser(HttpUser):
 
 
 class AuthenticatedStudentUser(HttpUser):
+    abstract = SIGNED_IN
     weight = 4
     wait_time = between(1.0, 2.5)
 
@@ -163,8 +171,53 @@ class AuthenticatedStudentUser(HttpUser):
             checked_get(self, ENDPOINTS.payment_status, "11 Payment-status polling", protected=True)
 
 
+class SignedInPagesUser(HttpUser):
+    """Reads a student's own pages and changes nothing."""
+
+    abstract = not SIGNED_IN
+    wait_time = between(1.0, 3.0)
+    sessions: StudentSessions | None = None
+    numbers = count()
+
+    def on_start(self) -> None:
+        cookies = self.sessions.cookies
+        self.client.headers.update({"Cookie": cookies[next(self.numbers) % len(cookies)]})
+
+    def read(self, path: str) -> None:
+        with self.client.get(path, name=f"Signed in {path}", catch_response=True, allow_redirects=False) as response:
+            if response.status_code != 200:
+                response.failure(f"unexpected status {response.status_code}")
+            elif "temporarily unavailable" in response.text:
+                # The page itself answers 200 when one of its parts could not be loaded.
+                response.failure("part of the page was unavailable")
+
+    @task(5)
+    def dashboard(self) -> None:
+        self.read("/dashboard")
+
+    @task(3)
+    def library(self) -> None:
+        self.read("/dashboard/library")
+
+    @task(2)
+    def orders(self) -> None:
+        self.read("/dashboard/orders")
+
+    @task(2)
+    def notifications(self) -> None:
+        self.read("/dashboard/notifications")
+
+    @task(1)
+    def account(self) -> None:
+        self.read("/dashboard/account")
+
+    @task(1)
+    def learning_profile(self) -> None:
+        self.read("/dashboard/learning-profile")
+
+
 class AmarisTrafficShape(LoadTestShape):
-    # The limit profile compares every step with the first one.
+    # The climbing profiles compare every step with the first one.
     first_p95 = 0
     reported = 0
 
@@ -172,7 +225,7 @@ class AmarisTrafficShape(LoadTestShape):
         run_time = self.get_run_time()
         for until_second, users, spawn_rate in TRAFFIC_STAGES[PROFILE]:
             if run_time < until_second:
-                if PROFILE == "limit" and self.too_slow(until_second - run_time, users):
+                if PROFILE in CLIMBING_PROFILES and self.too_slow(until_second - run_time, users):
                     return None
                 return users, spawn_rate
         return None
@@ -219,6 +272,26 @@ def validate_run(environment: Environment, **_kwargs) -> None:
             raise RuntimeError("Full journey requires the dedicated staging login credentials.")
         if not REGISTRATION_PASSWORD or not REGISTRATION_EMAIL_DOMAIN:
             raise RuntimeError("Full journey requires the staging registration password and email sink domain.")
+
+
+@events.test_start.add_listener
+def open_sessions(environment: Environment, **_kwargs) -> None:
+    if not SIGNED_IN:
+        return
+    SignedInPagesUser.sessions = StudentSessions(
+        os.getenv("LOADTEST_AUTH_URL", ""),
+        os.getenv("LOADTEST_AUTH_PUBLISHABLE_KEY", ""),
+        os.getenv("LOADTEST_STUDENT_EMAIL", ""),
+        os.getenv("LOADTEST_STUDENT_PASSWORD", ""),
+    )
+    SignedInPagesUser.sessions.open(SIGNED_IN_SESSIONS)
+    LOGGER.info("Signed in %s times.", SIGNED_IN_SESSIONS)
+
+
+@events.test_stop.add_listener
+def close_sessions(environment: Environment, **_kwargs) -> None:
+    if SignedInPagesUser.sessions:
+        SignedInPagesUser.sessions.close()
 
 
 distance_ms = 0

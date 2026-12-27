@@ -19,6 +19,8 @@ These limits are release requirements, not targets to relax after a poor result.
 
 The `limit` profile climbs from 100 to 1,600 users in steps of 45 seconds and stops when pages take twice as long as at the first step. It shows how many visitors a site carries; it has no pass mark.
 
+The `signed_in` profile does the same with 25 to 600 students on their own pages: dashboard, library, orders, notifications, account and learning profile. It signs the staging test account in 20 times, only reads, and ends those sign-ins afterwards. A page with a part that says "temporarily unavailable" counts as failed.
+
 Endpoint p95 limits are stricter where students wait interactively:
 
 | Request group | Normal | Peak | Spike | Degraded |
