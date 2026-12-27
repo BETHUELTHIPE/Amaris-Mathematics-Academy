@@ -1,10 +1,10 @@
 "use server";
 
 import { redirect } from "next/navigation";
-import { requireVerifiedStudent } from "@/lib/auth";
-import { answerNewYear, answerSchool, getStudentCurriculum, saveStudentCurriculum, saveStudentSchool } from "@/lib/student-api";
-import { registrationDetails, schoolCode } from "@/lib/student-registration";
-import { offeredCurriculum } from "@/lib/student-curriculum";
+import { requireVerifiedStudent, safeRelativePath } from "@/lib/auth";
+import { answerNewYear, answerSchool, getStudentCurriculum, saveStudentCurriculum, saveStudentSchool, saveTeaching } from "@/lib/student-api";
+import { registrationDetails, schoolCode, teachingFromForm } from "@/lib/student-registration";
+import { classScope, offeredCurriculum } from "@/lib/student-curriculum";
 
 const path = "/dashboard/learning-profile";
 function reject(message: string): never {
@@ -29,6 +29,26 @@ export async function selectStudentCurriculum(form: FormData): Promise<never> {
   }
   if (!saved) reject("We could not confirm the change. Check the saved profile before retrying.");
   redirect("/dashboard");
+}
+
+/** A teacher works in one grade at a time and changes it freely. The student API refuses this for a student. */
+export async function changeTeacherCurriculum(form: FormData): Promise<never> {
+  await requireVerifiedStudent(path);
+  const scope = classScope(form.get("class"));
+  if (!scope) reject("Choose one of your classes.");
+  const saved = await saveStudentCurriculum(scope).then(() => true, () => false);
+  if (!saved) reject("Your grade or level could not be changed. Please try again.");
+  redirect(safeRelativePath(String(form.get("next") ?? "")));
+}
+
+/** The grades and subjects a teacher teaches, which are the classes on their dashboard. */
+export async function changeTeaching(form: FormData): Promise<never> {
+  await requireVerifiedStudent(path);
+  const teaching = teachingFromForm(form);
+  if ("error" in teaching) reject(teaching.error);
+  const saved = await saveTeaching(teaching.grades, teaching.subjects).then(() => true, () => false);
+  if (!saved) reject("Your grades and subjects could not be saved. Please try again.");
+  redirect(`${path}?teaching=saved`);
 }
 
 /** The grade for the new school year. The student API accepts only this grade or the next one, once a year. */

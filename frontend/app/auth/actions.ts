@@ -1,7 +1,7 @@
 "use server";
 
 import { offeredCurriculum } from "@/lib/student-curriculum";
-import { parentDetailsFromForm, registrationDetails, schoolCode } from "@/lib/student-registration";
+import { parentDetailsFromForm, registrationDetails, schoolCode, teacherParentDetails, teachingFromForm } from "@/lib/student-registration";
 import { parseLocation } from "@/lib/location-server";
 import { redirect } from "next/navigation";
 import { z } from "zod";
@@ -54,8 +54,12 @@ const loginSchema = z.object({
 });
 
 export async function registerAction(formData: FormData) {
+  const teacher = formData.get("accountType") === "teacher";
+  const page = teacher ? "/teachers/register" : "/register";
   const location = await parseLocation(Object.fromEntries(formData));
-  if (!location.value) redirectWithMessage("/register", "error", Object.values(location.errors)[0] || "Please choose your location.");
+  if (!location.value) redirectWithMessage(page, "error", Object.values(location.errors)[0] || "Please choose your location.");
+  const teaching = teacher ? teachingFromForm(formData) : null;
+  if (teaching && "error" in teaching) redirectWithMessage(page, "error", teaching.error);
   const parsed = registrationSchema.safeParse({
     firstName: formData.get("firstName"),
     lastName: formData.get("lastName"),
@@ -63,8 +67,9 @@ export async function registerAction(formData: FormData) {
     mobile: formData.get("mobile"),
     province: location.value.province,
     institution: formData.get("institution"),
-    curriculum: formData.get("curriculum"),
-    academicLevel: formData.get("academicLevel"),
+    // A teacher starts in the first class they ticked.
+    curriculum: teaching?.first.curriculum ?? formData.get("curriculum"),
+    academicLevel: teaching?.first.academic_level ?? formData.get("academicLevel"),
     password: formData.get("password"),
     confirmPassword: formData.get("confirmPassword"),
     termsAccepted: formData.get("terms") === "on",
@@ -72,15 +77,15 @@ export async function registerAction(formData: FormData) {
 
   if (!parsed.success) {
     redirectWithMessage(
-      "/register",
+      page,
       "error",
       parsed.error.issues[0]?.message ?? "Check your registration details.",
     );
   }
 
   const values = parsed.data;
-  const parent = parentDetailsFromForm(formData, values.email);
-  if ("error" in parent) redirectWithMessage("/register", "error", parent.error);
+  const parent = teacher ? { value: teacherParentDetails } : parentDetailsFromForm(formData, values.email);
+  if ("error" in parent) redirectWithMessage(page, "error", parent.error);
   const verificationPath = `/verify-email?email=${encodeURIComponent(values.email)}&registered=1`;
   let result;
   try {
@@ -91,6 +96,7 @@ export async function registerAction(formData: FormData) {
       options: {
         emailRedirectTo: `${getSiteUrl()}/auth/confirm?next=/dashboard`,
         data: {
+          ...(teaching ? { account_type: "teacher", teaching_grades: teaching.grades, teaching_subjects: teaching.subjects } : {}),
           first_name: values.firstName,
           last_name: values.lastName,
           mobile: values.mobile,
@@ -107,7 +113,7 @@ export async function registerAction(formData: FormData) {
   } catch {
     // Never log submitted details, passwords, tokens or raw provider errors.
     console.error("student_registration_failed", { code: "auth_unavailable" });
-    redirectWithMessage("/register", "error", "Registration is temporarily unavailable. Please try again shortly. If you already registered, log in or reset your password.");
+    redirectWithMessage(page, "error", "Registration is temporarily unavailable. Please try again shortly. If you already registered, log in or reset your password.");
   }
 
   const { data, error } = result;
@@ -119,7 +125,7 @@ export async function registerAction(formData: FormData) {
     }
     console.error("student_registration_failed", { code: safeAuthErrorCode(error.code), status: error.status });
     redirectWithMessage(
-      "/register",
+      page,
       "error",
       registrationErrorMessage(error.code),
     );
@@ -127,7 +133,7 @@ export async function registerAction(formData: FormData) {
 
   if (!data.user) {
     console.error("student_registration_failed", { code: "missing_user" });
-    redirectWithMessage("/register", "error", "Registration could not be completed. Please try again shortly or contact us for help.");
+    redirectWithMessage(page, "error", "Registration could not be completed. Please try again shortly or contact us for help.");
   }
 
   // Supabase creates the authoritative profile in its auth.users trigger.

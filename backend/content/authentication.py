@@ -22,6 +22,7 @@ from .services.parent_contacts import parent_details_complete, save_registered_p
 from .services.registration import register_student
 from .services.school_uploads import reserved_number
 from .student_curriculum import pin_scope, valid_scope
+from .teaching import registered_teaching
 
 GITHUB_OIDC_ISSUER = "https://token.actions.githubusercontent.com"
 GITHUB_OIDC_JWKS = "https://token.actions.githubusercontent.com/.well-known/jwks"
@@ -86,6 +87,12 @@ def _registered_school(payload: dict) -> School | None:
     if not isinstance(code, str) or not code or len(code) > 40:
         return None
     return School.objects.filter(code=code, is_active=True).first()
+
+
+def _registers_as_teacher(payload: dict) -> bool:
+    """Whether they used the form for school teachers. It counts once, when the record is made."""
+    metadata = payload.get("user_metadata")
+    return isinstance(metadata, dict) and metadata.get("account_type") == "teacher"
 
 
 def _complete_registered_names(names: tuple[str, str]) -> bool:
@@ -342,7 +349,8 @@ class SupabaseStudentAuthentication(BaseAuthentication):
             with transaction.atomic():
                 created = False
                 if student is None:
-                    number = reserved_number(email)
+                    teacher = _registers_as_teacher(payload)
+                    number = None if teacher else reserved_number(email)
                     student, created = StudentRecord.objects.get_or_create(
                         supabase_user_id=user_id,
                         defaults={
@@ -351,6 +359,8 @@ class SupabaseStudentAuthentication(BaseAuthentication):
                             "last_name": last_name or "Learner",
                             "school": school,
                             "student_number": number,
+                            "is_teacher": teacher,
+                            **(registered_teaching(payload["user_metadata"]) if teacher else {}),
                             **contact,
                         },
                     )

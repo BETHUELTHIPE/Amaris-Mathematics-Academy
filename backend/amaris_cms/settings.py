@@ -831,6 +831,7 @@ JAZZMIN_SETTINGS = {
         "content.Announcement": "fas fa-bullhorn",
         "content.ContactEnquiry": "fas fa-inbox",
         "content.StudentRecord": "fas fa-user-graduate",
+        "content.SchoolTeacher": "fas fa-chalkboard-teacher",
         "content.School": "fas fa-school",
         "content.SchoolAccount": "fas fa-chalkboard-teacher",
         "content.Enrollment": "fas fa-user-check",

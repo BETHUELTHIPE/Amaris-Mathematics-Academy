@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { studentCurriculum } from "./student-curriculum";
+import { classKey, classScope, studentCurriculum, teacherScopes, type ClassKey, type StudentCurriculum } from "./student-curriculum";
 
 /**
  * Every detail a student must give before they are registered. The form, the
@@ -11,6 +11,7 @@ import { studentCurriculum } from "./student-curriculum";
 export const mobilePattern = "\\+?(?:[ \\(\\)\\-]*[0-9]){7,15}[ \\(\\)\\-]*";
 export const mobileMessage = "Enter a valid cell number, for example 071 234 5678.";
 export const institutionHint = "Type part of the name and choose your school. Not on the list? Write its full name. Not at a school? Write “Private learner”.";
+export const teacherSchoolHint = "Type part of the name and choose it. Not on the list? Write its full name.";
 
 /** The code of a school picked from the list, or empty when the name was typed. The student API checks it again. */
 export function schoolCode(value: unknown): string {
@@ -50,6 +51,29 @@ export function parseParentDetails(
   if (!email.success) return { error: email.error.issues[0].message };
   if (email.data === studentEmail.trim().toLowerCase()) return { error: "Give your parent’s own email address, not yours." };
   return { value: { is_adult: answers.adult, parent_name: name.data, parent_email: email.data } };
+}
+
+/** A school teacher is an adult, and nobody gets reports about them. */
+export const teacherParentDetails: ParentDetails = { is_adult: true, parent_name: "", parent_email: "" };
+
+/** Subjects a teacher can tick. Any other one is typed, because schools have many more. */
+export const teachingSubjects = ["Mathematics", "Mathematical Literacy", "Technical Mathematics", "Physical Sciences", "Natural Sciences"] as const;
+const mostSubjects = 8;
+const longestSubject = 40;
+
+/** What a teacher teaches, read from the form. The student API checks it again in backend/content/teaching.py. */
+export function teachingFromForm(form: FormData): { grades: ClassKey[]; subjects: string[]; first: StudentCurriculum } | { error: string } {
+  const chosen = form.getAll("teachingGrade");
+  const grades = teacherScopes.map(({ curriculum, level }) => classKey({ curriculum, academic_level: level })).filter(key => chosen.includes(key));
+  const first = classScope(grades[0]);
+  if (!first) return { error: "Choose at least one grade or level that you teach." };
+  const names = [...form.getAll("teachingSubject"), ...String(form.get("otherSubjects") ?? "").split(",")]
+    .map(name => String(name).trim().replace(/\s+/g, " ")).filter(Boolean);
+  const subjects = names.filter((name, index) => names.findIndex(other => other.toLowerCase() === name.toLowerCase()) === index);
+  if (!subjects.length) return { error: "Choose or write at least one subject that you teach." };
+  if (subjects.length > mostSubjects) return { error: `Give at most ${mostSubjects} subjects.` };
+  if (subjects.some(name => name.length < 2 || name.length > longestSubject)) return { error: `Write each subject in 2 to ${longestSubject} characters, with commas between them.` };
+  return { grades, subjects, first };
 }
 
 /** The same, read from the registration form. */

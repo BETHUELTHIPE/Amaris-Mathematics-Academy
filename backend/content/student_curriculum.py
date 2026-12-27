@@ -83,7 +83,7 @@ def next_level(curriculum, level):
 def new_year_choices(student):
     """What the student may answer when a new school year has started: the same grade, or the next one."""
     curriculum, level = student_scope(student)
-    following = next_level(curriculum, level)
+    following = None if student.is_teacher else next_level(curriculum, level)
     if not following or not student.grade_year or student.grade_year >= school_year():
         return []
     return [following, level]
@@ -110,8 +110,22 @@ def answer_new_year(student, level):
     return bool(updated)
 
 
+def change_teacher_scope(teacher, curriculum, level):
+    """A teacher has several classes, so they choose the grade or level to work in as often as they like."""
+    if not teacher.is_teacher or not valid_scope(curriculum, level):
+        return False
+    teacher.curriculum, teacher.academic_level = curriculum, level
+    teacher.save(update_fields=["curriculum", "academic_level", "updated_at"])
+    return True
+
+
 def matching_courses(queryset, student, *, prefix="", past_grades=False):
-    """Courses for the student's grade, and with past_grades also for the grades they were in before."""
+    """Courses for the student's grade, and with past_grades also for the grades they were in before.
+
+    A teacher may take a course of any grade, and keeps it when they work in another one.
+    """
+    if student.is_teacher:
+        return queryset
     curriculum, level = student_scope(student)
     if not curriculum:
         return queryset.none()

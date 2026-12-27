@@ -40,6 +40,7 @@ from . import (
     tutor_finance_tasks,  # noqa: F401
 )
 from .services.youtube_copy import perform_youtube_copy
+from .teaching import teacher_note
 
 logger = logging.getLogger(__name__)
 
@@ -320,6 +321,7 @@ def _deliver_one_live_class_confirmation(booking_id: UUID | None = None) -> bool
                 f"Student: {booking.student.first_name} {booking.student.last_name}",
                 f"Student email: {booking.student.email}",
                 f"Student mobile: {booking.student.mobile or 'Not provided'}",
+                *filter(None, [teacher_note(booking.student)]),
                 *student_lines,
             ]
             if role == "student":
@@ -576,6 +578,7 @@ def _live_class_request_email(booking: LiveClassBooking, marker: str) -> tuple[s
             "A student has booked you",
             [
                 f"{booking.student.first_name} has booked you for {when}.",
+                *filter(None, [teacher_note(booking.student)]),
                 *lines,
                 f"Please accept or decline by {until}. The time is held for this student until then.",
                 f"Accept or decline: {site}/tutor/dashboard#requests",

@@ -84,7 +84,9 @@ class StudentNumberTests(APITestCase):
         response = self.open_website(mobile="+27 82 000 0000", institution="Soweto High")
         student = StudentRecord.objects.get()
         self.assertRegex(student.student_number, r"^STU-20\d\d-\d{5,}$")
-        self.assertEqual(response.data, {"student_number": student.student_number})
+        self.assertEqual(
+            response.data, {"student_number": student.student_number, "is_teacher": False, "teaching": None}
+        )
         self.assertEqual((student.mobile, student.institution), ("+27 82 000 0000", "Soweto High"))
 
         self.open_website()
@@ -94,7 +96,9 @@ class StudentNumberTests(APITestCase):
         self.assertEqual(mail.outbox[0].to, ["new@example.test"])
         self.assertIn(student.student_number, mail.outbox[0].body)
         student.refresh_from_db()
-        self.assertEqual(self.open_website().data, {"student_number": student.student_number})
+        self.assertEqual(
+            self.open_website().data, {"student_number": student.student_number, "is_teacher": False, "teaching": None}
+        )
 
     def test_nobody_gets_a_number_before_their_email_is_verified(self):
         self.assertEqual(self.open_website(verified=False).status_code, 401)

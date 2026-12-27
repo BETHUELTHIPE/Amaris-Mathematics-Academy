@@ -63,6 +63,8 @@ export type TutorBooking = {
   zoom_joined_at?: string | null;
   answer_due?: string | null;
   student_first_name?: string;
+  school_teacher?: boolean;
+  teacher_note?: string;
   decline_reason?: string;
   recordings?: { id: number; saved_at: string }[];
   recording_upload?: boolean;

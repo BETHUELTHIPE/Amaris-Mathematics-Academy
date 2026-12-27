@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { getSiteUrl } from "../lib/supabase/config.ts";
 
 const source = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
-const registration = source("../app/register/page.tsx");
+const registration = source("../app/register/page.tsx") + source("../components/site/registration-form.tsx");
 const login = source("../app/login/page.tsx");
 const actions = source("../app/auth/actions.ts");
 const callback = source("../app/auth/callback/route.ts");
