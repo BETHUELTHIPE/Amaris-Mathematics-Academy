@@ -6,7 +6,7 @@ It never sends payment traffic to PayFast. Checkout requests target only the Ama
 
 ## Pre-production acceptance criteria
 
-These limits are release requirements, not targets to relax after a poor result.
+These limits are release requirements, not targets to relax after a poor result. They describe the website, so before each run the suite measures one trip from the generator to the website and raises every time limit by five trips, at most 750 ms. From GitHub's servers to Stockholm that is about 650 ms; beside the website it is about 5 ms. The run's log states it.
 
 | Traffic profile | Users and duration | Maximum failure rate | Overall p95 | Overall p99 |
 |---|---:|---:|---:|---:|
