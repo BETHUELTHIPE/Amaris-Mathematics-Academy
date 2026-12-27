@@ -8,7 +8,7 @@ import { getStudentIdentity, requireVerifiedStudent } from "@/lib/auth";
 import { schoolForCode } from "@/lib/student-api";
 
 export const dynamic = "force-dynamic";
-export const metadata: Metadata = { title: "Join your school", robots: { index: false, follow: false }, referrer: "no-referrer" };
+export const metadata: Metadata = { title: "Join your school", robots: { index: false, follow: false }, referrer: "same-origin" };
 
 const primary = "inline-flex min-h-12 w-full items-center justify-center rounded-full bg-[#0b2a5b] px-6 py-3 font-bold text-white hover:bg-[#123d79] sm:w-fit";
 const secondary = "inline-flex min-h-12 w-full items-center justify-center rounded-full border border-[#aebed4] px-6 py-3 font-semibold text-[#0b2347] hover:bg-[#f1f5fa] sm:w-fit";
