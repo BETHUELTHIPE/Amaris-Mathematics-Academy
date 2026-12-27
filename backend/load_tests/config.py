@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import os
+import socket
+import statistics
+import time
 from dataclasses import dataclass
 from urllib.parse import urlparse
 
@@ -79,6 +82,30 @@ THRESHOLDS: dict[str, Thresholds] = {
     "spike": Thresholds(0.019, 1250, 2500, 500, 1000, 750, 1000),
     "degraded": Thresholds(0.05, 3000, 6000, 2500, 4000, 3000, 4000),
 }
+
+# A new visitor's page needs about five trips between browser and server: connect, secure the
+# connection, ask, and receive the page in two bursts. A generator far from the server pays for them
+# on every new connection, so the limits, which describe the website, are raised by that much. Beside
+# the server a trip takes about 1 ms and nothing changes.
+TRIPS_PER_PAGE = 5
+MAX_DISTANCE_ALLOWANCE_MS = 750
+
+
+def distance_allowance_ms(round_trip_ms: float) -> int:
+    return min(MAX_DISTANCE_ALLOWANCE_MS, round(TRIPS_PER_PAGE * max(0.0, round_trip_ms)))
+
+
+def measure_round_trip_ms(target_url: str, attempts: int = 5) -> float:
+    """The usual time to open a connection, taken before any load is applied."""
+    parsed = urlparse(target_url)
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    times = []
+    for _ in range(attempts):
+        started = time.perf_counter()
+        with socket.create_connection((parsed.hostname, port), timeout=5):
+            times.append((time.perf_counter() - started) * 1000)
+    return statistics.median(times)
+
 
 # Capacity scenarios are intentionally representative, not token CI traffic.
 # Manual normal/elevated/peak/spike runs must use the dedicated load generator.

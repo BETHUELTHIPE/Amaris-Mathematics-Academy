@@ -11,10 +11,21 @@ from load_tests.capacity import (
     validate_capacity_level,
 )
 from load_tests.config import (
+    MAX_DISTANCE_ALLOWANCE_MS,
     Endpoints,
+    distance_allowance_ms,
     missing_full_journey_configuration,
     validate_target,
 )
+
+
+class DistanceAllowanceTests(unittest.TestCase):
+    def test_a_generator_beside_the_website_changes_no_limit_noticeably(self):
+        self.assertEqual(distance_allowance_ms(0.6), 3)
+
+    def test_distance_is_allowed_for_but_never_without_end(self):
+        self.assertEqual(distance_allowance_ms(127), 635)
+        self.assertEqual(distance_allowance_ms(900), MAX_DISTANCE_ALLOWANCE_MS)
 
 
 class LoadTestSafetyTests(unittest.TestCase):
