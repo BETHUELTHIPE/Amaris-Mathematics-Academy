@@ -52,7 +52,9 @@ test("the timetable is never served from a saved copy", () => {
 
 test("an unpublished course leaves the website at once", () => {
   const cms = fs.readFileSync(new URL("../lib/cms.ts", import.meta.url), "utf8");
-  assert.match(cms, /`\/courses\/\$\{encodeURIComponent\(slug\)\}\/`, \{ cache: "no-store" \}/);
+  const course = cms.slice(cms.indexOf("export const getManagedCourse "));
+  assert.match(course, /\/courses\/\$\{encodeURIComponent\(slug\)\}\/`, \{\s+headers: [^\n]+\s+cache: "no-store",/);
+  assert.doesNotMatch(course, /revalidate/);
 });
 
 test("checkout, confirmation and invoice require a verified student identity", () => {

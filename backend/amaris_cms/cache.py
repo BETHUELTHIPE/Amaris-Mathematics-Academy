@@ -2,9 +2,11 @@ import logging
 import threading
 import time
 from collections import OrderedDict
+from typing import Any
 
 from django.core.cache.backends.base import DEFAULT_TIMEOUT
 from django.core.cache.backends.redis import RedisCache
+from redis import BlockingConnectionPool
 from redis.exceptions import RedisError
 
 logger = logging.getLogger(__name__)
@@ -20,6 +22,30 @@ class ResilientRedisCache(RedisCache):
     _fallback_max_entries = 512
     _redis_retry_after = 0.0
     _redis_retry_seconds = 15.0
+    _clients_lock = threading.Lock()
+    _clients: dict[str, Any] = {}
+
+    def __init__(self, server, params):
+        options = {
+            "pool_class": BlockingConnectionPool,  # Wait for a free connection instead of failing.
+            "timeout": 1,
+            "health_check_interval": 30,
+            **params.get("OPTIONS", {}),
+        }
+        super().__init__(server, {**params, "OPTIONS": options})
+        self._client_key = repr((server, sorted(options.items(), key=lambda option: option[0])))
+
+    @property
+    def _cache(self) -> Any:
+        """The connections to Redis, shared by every request of this process.
+
+        Django makes a new cache object for each request, and each would open its own connection (about
+        40 ms with TLS) and leave it behind. The client itself is safe to share between threads.
+        """
+        with self._clients_lock:
+            if self._client_key not in self._clients:
+                self._clients[self._client_key] = self._class(self._servers, **self._options)  # type: ignore[attr-defined]
+            return self._clients[self._client_key]
 
     def _warn_once(self, operation: str, message: str) -> None:
         if operation not in self._warned_operations:
@@ -153,7 +179,7 @@ class ResilientRedisCache(RedisCache):
         # Escape them to prevent the scan from expanding beyond the alias.
         pattern = "".join(("\\" + char) if char in "*?[]\\" else char for char in namespace) + "*"
         try:
-            client = self._cache.get_client(write=True)  # type: ignore[attr-defined]
+            client = self._cache.get_client(write=True)
             batch = []
             namespace_bytes = namespace.encode("utf-8")
             for key in client.scan_iter(match=pattern, count=100):
