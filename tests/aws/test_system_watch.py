@@ -31,10 +31,13 @@ class SystemWatchTests(unittest.TestCase):
         self.assertEqual(line, "crash for <email> <number> token <long>")
 
     def test_the_same_failing_job_is_counted_as_one(self):
-        line = '{"log":"[2026-12-27 19:13:03: ERROR/ForkPoolWorker-1] Task content.tasks.x[%s] raised unexpected: %s"}'
-        first, second = (system_watch.failed_job(line % (i, "OSError('no')")) for i in ("ab-1", "cd-2"))
-        self.assertEqual(first, second)
-        self.assertTrue(first.startswith("content.tasks.x: OSError('no')"))
+        line = (
+            r'{"log":"[2026-12-27 19:%s: ERROR/ForkPoolWorker-1] Task content.tasks.x[ab-%s] raised unexpected: '
+            r'OSError(\"no\")\n","stream":"stderr","time":"2026-12-27T19:%s.123456789Z"}'
+        )
+        for minute in ("13:03", "18:03"):
+            job = system_watch.failed_job(line % (minute, minute, minute))
+            self.assertEqual(job, r'content.tasks.x: OSError(\"no\")')
 
     def test_a_failed_look_is_reported_and_the_others_still_run(self):
         def broken():

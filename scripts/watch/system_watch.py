@@ -74,7 +74,8 @@ def tidy(line):
 
 def failed_job(line):
     """Name and error of a background job that stopped with an error, from Celery's log line."""
-    found = re.search(r"Task ([\w.]+)\[[^\]]*\] raised unexpected: (.*)", line)
+    # The log driver wraps each line in JSON and adds a time, which would make every failure look different.
+    found = re.search(r"Task ([\w.]+)\[[^\]]*\] raised unexpected: (.*?)(?:\\n)?(?:\",\"stream\"|$)", line)
     return f"{found[1]}: {tidy(found[2])[:160]}" if found else tidy(line)
 
 
@@ -273,14 +274,16 @@ class Watch:
                 PaginationConfig={"MaxItems": 500},
             )
         )
-        seen = {}
+        seen, last = {}, {}
         for page in pages:
             for event in page["events"]:
                 job = failed_job(event["message"])
                 seen[job] = seen.get(job, 0) + 1
+                last[job] = max(last.get(job, 0), event["timestamp"])
         self.add("WARNING" if seen else "OK", "background jobs", f"{sum(seen.values())} failed in 6 hours")
         for job, count in sorted(seen.items(), key=lambda x: -x[1])[:15]:
-            self.add("NOTE", "background jobs", f"{count}x {job}")
+            when = datetime.datetime.fromtimestamp(last[job] / 1000, datetime.UTC)
+            self.add("NOTE", "background jobs", f"{count}x, last at {when:%H:%M} UTC, {job}")
 
     def website_traffic(self):
         """The load balancers count requests by the kind of answer they got."""
