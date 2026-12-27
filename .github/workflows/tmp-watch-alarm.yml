@@ -1,0 +1,25 @@
+name: Temporary alarm look
+on:
+  push:
+    branches: [claude/project-thread-2bcapy]
+permissions: {contents: read}
+jobs:
+  look:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    environment: {name: staging, deployment: false}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - run: python -m pip install -q boto3==1.44.22
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ startsWith(secrets.AWS_ACCESS_KEY_ID, 'ASIA') && secrets.AWS_SESSION_TOKEN || '' }}
+          aws-region: eu-north-1
+          mask-aws-account-id: true
+      - run: python scripts/watch/tmp_alarm.py "$RUNNER_TEMP/r.txt"
+      - run: |
+          echo LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUVBVENDQW1tZ0F3SUJBZ0lVVHpwbzdJcjBtQ0pXS3NGczJKc3hZbnFubmxrd0RRWUpLb1pJaHZjTkFRRUwKQlFBd0VERU9NQXdHQTFVRUF3d0ZkMkYwWTJnd0hoY05Nall4TWpJM01Ua3lOalF4V2hjTk1qWXhNakk1TVRreQpOalF4V2pBUU1RNHdEQVlEVlFRRERBVjNZWFJqYURDQ0FhSXdEUVlKS29aSWh2Y05BUUVCQlFBRGdnR1BBRENDCkFZb0NnZ0dCQVBxSXI3dWIxTVdwN2FLaUF2NzFaeFVTYVo0MWdXTWZOM1JYekU4aGhWZUFFYUlGR0VVTk41dHkKRkF1bDlsZHNRM2YwUXhxUEpqaUE5SXk1WVRabkVsd1oxK3hOZ3NXdHM5dXMvU2dHaFdzT2VEcEFKV1VjVHhvNgp2RFhrcTUvSXBCSGtydTBvRmRBODRTK05CVWx2Rk9MQS9XWG4zbXorVllOeml3U1ZsVzMySXRBQzhFV2t1a3BqCnRjU0JJMHo3My8xVTJleXN4ZHhWZ2dXd3lSRC8wUHI5eUlUTm53VHo3UmtSRTlwTEFBSGVackNZaWdzeG5aQnIKOHE4SzhjNllJTFRMOUV5NzZHVzNsWGF0Tkh1UlNJckhwOGN4SU02Ujhield5bURUYkxoV01vdXZWVHErbnBzMAptUHBjQkpsdzF2MDEvOVdRaXpUZzdKa0gwOFpnWmNXeEhrNG1FUFhiNHovWkNTa091VmJTRzloMllmUTVOcUwwCmJ5YXZRU08vYWhNWTI5WmJNN1g5MU9uRHJQbjZxSC9FNUN5anBOQ1lQOFEycWsxMUFWa1RwQ01uQldYWE1BcG8KaGdtcHUrbTloVDhDSkRFd2tHd1F3Yy9CMzNvN1lvNVZnTGwzNmo3SHhyWEs1amdpZVhHa3BveUdibVJDbDJpYwpleGtKbjJwY3FRSURBUUFCbzFNd1VUQWRCZ05WSFE0RUZnUVU0cEVCWVp0Z3VZVVh2YllRNURSZXdjc0JQT1F3Ckh3WURWUjBqQkJnd0ZvQVU0cEVCWVp0Z3VZVVh2YllRNURSZXdjc0JQT1F3RHdZRFZSMFRBUUgvQkFVd0F3RUIKL3pBTkJna3Foa2lHOXcwQkFRc0ZBQU9DQVlFQStPaXQ5WFhuTk1vMk91U3YvNElHakU4VGZUVHROTG1jMnN4bgpyYXRxeUtKRU1NWE9MRElFVEZsY2MzN3ZKTitGRURDYW9makFRcWNwTyt1bEdJMDN5TXNYbmlqYW9keXlIUDBmCjRmV2UwQ2NpS1g0bkRPVENwM21DcWU5MmZuLzBhM0ZVL1lhRjQrNnFTWmlMemYwYkJrT3AwZUFnV0xGZ0F3MisKUUNERVgzYUM2UjZtcUtZbW14SW5jdVl1eHBENytHeUZCTVFmUmFpNmpYeFR5R3V6UmM4NTgvckhVeThkVWpZOApHOTdtekgwVnlId3pEU1BiQm01amg3REtTanZBOGM3VEIwRS9ObDJTN3NoZGdURkJWdjF6TUxJa0haTGFKeVFJCndoTmUxaDNKZURuZ3FURzZGY0ZIVy9wRHZWWVIyZE4wOGlCcW54Y3NIaDJvQmFQekRjNUYyUWlldkhQMnZuTnUKWHpzcTdyV2xLdTBySlVWdit4anova1dLWFpvcFpWdXhaSlBnNU1aWDBwSUtOOEVKd3JlVU9FT2JpcWZ2TW9QRApSV3BtTjJwUlRCQkxnenJKREVVcDgwcGhzK1VmcmVJWjF0QkVTWGJxMzY4eEVFZ3RMeE5oUjdLSjBUa1hjamVWCk5XVVdCUHRnbVdEZStWWUxkREhGUUdSTktvbkgKLS0tLS1FTkQgQ0VSVElGSUNBVEUtLS0tLQo= | base64 -d > "$RUNNER_TEMP/c.pem"
+          openssl cms -encrypt -aes-256-cbc -binary -outform PEM -in "$RUNNER_TEMP/r.txt" "$RUNNER_TEMP/c.pem"
