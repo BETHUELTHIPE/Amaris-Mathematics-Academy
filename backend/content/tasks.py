@@ -36,6 +36,7 @@ from . import (
     math_correction_tasks,  # noqa: F401
     math_topic_tasks,  # noqa: F401
     parent_report_tasks,  # noqa: F401
+    school_account_tasks,  # noqa: F401
     tutor_finance_tasks,  # noqa: F401
 )
 from .services.youtube_copy import perform_youtube_copy

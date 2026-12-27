@@ -12,7 +12,7 @@ export const config = {
     "/school/:path*",
     "/schools/:path*",
     "/join-school/:path*",
-    "/api/school-learners",
+    "/api/school-learners/:path*",
     "/dashboard/:path*",
     "/documents/:path*",
     "/checkout/:path*",
