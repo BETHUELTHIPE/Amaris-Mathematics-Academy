@@ -56,6 +56,7 @@ from .school_account_views import (
 )
 from .school_views import SchoolSearchView, StudentSchoolView
 from .student_presence import StudentPresenceView
+from .student_reads import StudentReadsView
 from .student_textbook_views import StudentTextbookFileView, StudentTextbookListView
 from .student_views import (
     AcceptancePaymentCompleteView,
@@ -282,6 +283,7 @@ urlpatterns = [
     path("student/curriculum/", StudentCurriculumView.as_view(), name="student-curriculum"),
     path("student/parent/", StudentParentView.as_view(), name="student-parent"),
     path("parent-reports/<str:token>/", ParentPageView.as_view(), name="parent-page"),
+    path("student/reads/", StudentReadsView.as_view(), name="student-reads"),
     path("student/presence/", StudentPresenceView.as_view(), name="student-presence"),
     path("student/number/", StudentNumberView.as_view(), name="student-number"),
     path("student/orders/", StudentOrdersView.as_view(), name="student-orders"),
