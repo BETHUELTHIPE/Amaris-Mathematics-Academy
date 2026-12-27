@@ -79,8 +79,8 @@ test("orders and notifications are protected, responsive and backed by private s
   assert.match(notifications, /requireVerifiedStudent\("\/dashboard\/notifications"\)/);
   assert.match(notifications, /await getStudentNotifications\(\)/);
   assert.match(notifications, /\[overflow-wrap:anywhere\]/);
-  assert.match(api, /studentFetch<StudentOrder\[]>\("\/student\/orders\/"\)/);
-  assert.match(api, /studentFetch<StudentNotification\[]>\("\/student\/notifications\/"\)/);
+  assert.match(api, /studentRead<StudentOrder\[]>\("orders"\)/);
+  assert.match(api, /studentRead<StudentNotification\[]>\("notifications"\)/);
   assert.match(invoiceRoute, /downloadStudentCourseInvoice\(reference\)/);
   assert.match(invoiceRoute, /"Cache-Control": "private, no-store"/);
   assert.doesNotMatch(`${orders}${notifications}`, /overflow-x-hidden/);

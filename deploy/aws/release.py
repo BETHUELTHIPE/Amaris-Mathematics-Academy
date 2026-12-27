@@ -34,6 +34,8 @@ FAILED = {
 }
 # Real use is a small part of each container's hard limit, so new copies reserve less to fit beside the old ones.
 RESERVE = {"backend": 1024, "frontend": 768}
+# The image's own command. It starts a page worker again when one stops, which Nitro's starter does not.
+COMMANDS = {"frontend": ["node", "cluster.mjs"]}
 BACKUP_HOURS = 30
 
 
@@ -52,6 +54,9 @@ class Site:
     payfast: str
     backup_bucket: str
     backup_name: str
+    # Private settings a container gets from Parameter Store: (container, setting, parameter). One that is
+    # not stored yet is left out, and the website then runs without the feature that needs it.
+    private_settings: tuple = ()
 
 
 SITES = {
@@ -65,6 +70,7 @@ SITES = {
         payfast="sandbox",
         backup_bucket="amaris-staging-db-recovery-",
         backup_name="staging-rds",
+        private_settings=(("backend", "SUPABASE_SECRET_KEY", "/amaris/staging/website/supabase-secret-key"),),
     ),
     # Fill this in when the live servers and the domain name exist. Until then a live release is refused.
     "production": None,
@@ -94,13 +100,19 @@ def digest_of(definition, container):
     return image.rsplit("@", 1)[-1]
 
 
-def with_images(definition, fields, digests):
-    """A copy of a task definition that can be registered, with only the given images changed."""
+def next_version(definition, fields, digests, private_settings=()):
+    """A copy of a task definition that can be registered, with the given images and private settings."""
     new = {key: value for key, value in definition.items() if key in fields}
     new["containerDefinitions"] = [dict(c) for c in new["containerDefinitions"]]
     for box in new["containerDefinitions"]:
         if box["name"] in digests:
             box["image"] = box["image"].rsplit("@", 1)[0] + "@" + digests[box["name"]]
+        if box["name"] in COMMANDS:
+            box["command"] = COMMANDS[box["name"]]
+        ours = {setting: parameter for container, setting, parameter in private_settings if container == box["name"]}
+        if ours:
+            kept = [secret for secret in box.get("secrets", []) if secret["name"] not in ours]
+            box["secrets"] = kept + [{"name": name, "valueFrom": parameter} for name, parameter in ours.items()]
     return new
 
 
@@ -255,9 +267,20 @@ class Release:
         except self.ecr.exceptions.ImageAlreadyExistsException:
             pass
 
-    def register(self, definition, digests):
+    def stored_settings(self):
+        """The private settings whose parameter exists. Their values are never read here."""
+        wanted = self.site.private_settings
+        if not wanted:
+            return []
+        names = [{"Key": "Name", "Values": [parameter for *_, parameter in wanted]}]
+        stored = {p["Name"] for p in self.ssm.describe_parameters(ParameterFilters=names)["Parameters"]}
+        for container, setting, parameter in wanted:
+            say(f"SETTING {setting} for {container}: {'stored' if parameter in stored else 'not stored, left out'}")
+        return [row for row in wanted if row[2] in stored]
+
+    def register(self, definition, digests, private_settings=()):
         fields = self.ecs.meta.service_model.operation_model("RegisterTaskDefinition").input_shape.members
-        reply = self.ecs.register_task_definition(**with_images(definition, fields, digests))
+        reply = self.ecs.register_task_definition(**next_version(definition, fields, digests, private_settings))
         return reply["taskDefinition"]["taskDefinitionArn"]
 
     def test_inside(self, task, mode):
@@ -315,7 +338,7 @@ class Release:
         before = self.routed_to(rules["productionListenerRule"])
         (after,) = {balancer["targetGroupArn"], rules["alternateTargetGroupArn"]} - {before}
         known = {d["serviceDeploymentArn"] for d in self.deployments()}
-        candidate = self.register(definition, digests)
+        candidate = self.register(definition, digests, self.stored_settings())
 
         def tested():
             state = self.ours(known, candidate)

@@ -181,7 +181,10 @@ class SignedInPagesUser(HttpUser):
 
     def on_start(self) -> None:
         cookies = self.sessions.cookies
-        self.client.headers.update({"Cookie": cookies[next(self.numbers) % len(cookies)]})
+        # A browser says where a request comes from, and the website only then compresses private pages.
+        self.client.headers.update(
+            {"Cookie": cookies[next(self.numbers) % len(cookies)], "Sec-Fetch-Site": "same-origin"}
+        )
 
     def read(self, path: str) -> None:
         with self.client.get(path, name=f"Signed in {path}", catch_response=True, allow_redirects=False) as response:
