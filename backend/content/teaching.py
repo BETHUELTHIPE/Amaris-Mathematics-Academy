@@ -28,7 +28,7 @@ def clean_subjects(names):
     """The subjects as words, each once, or "" when there is none or one is not a subject's name."""
     if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
         return ""
-    subjects = {}
+    subjects: dict[str, str] = {}
     for name in (" ".join(name.split()) for name in names):
         if not 2 <= len(name) <= LONGEST_SUBJECT or "," in name or not name.isprintable():
             return ""
