@@ -7,7 +7,8 @@ hourly limit and opens a database connection again, which cost more than the ans
 import logging
 
 from django.http import Http404
-from drf_spectacular.utils import OpenApiParameter, extend_schema
+from drf_spectacular.types import OpenApiTypes
+from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema
 from rest_framework import serializers
 from rest_framework.exceptions import APIException
 from rest_framework.response import Response
@@ -45,17 +46,12 @@ READS = {
 }
 
 
-class StudentReadSerializer(serializers.Serializer):
-    status = serializers.IntegerField()
-    data = serializers.JSONField(allow_null=True)
-
-
 class StudentReadsView(StudentAPIView):
     """Each read answers with its own status, so one that fails leaves the others alone."""
 
     @extend_schema(
         parameters=[OpenApiParameter("names", str, required=True, description="Names of the reads, with commas.")],
-        responses=serializers.DictField(child=StudentReadSerializer()),
+        responses=OpenApiResponse(OpenApiTypes.OBJECT, description='For each name: {"status": 200, "data": ...}.'),
     )
     def get(self, request):
         names = set(request.query_params.get("names", "").split(","))
