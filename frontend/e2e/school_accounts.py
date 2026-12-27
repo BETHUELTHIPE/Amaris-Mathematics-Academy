@@ -4,8 +4,11 @@ It uses the built website, Django with a temporary database and the local sign-i
 """
 
 import copy
+import email.policy
+import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -13,6 +16,7 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
 
+from openpyxl import Workbook, load_workbook
 from playwright.sync_api import expect, sync_playwright
 
 import student_dashboard_speed as fixture
@@ -61,20 +65,127 @@ for n, full in enumerate(names):
 """
 
 
+SECRET = "synthetic-secret-key"
+PASSWORD = "Made-up-password-1"
+
+
+def add_person(who, number, details):
+    """Someone who can sign in and gave no more than these details."""
+    session = copy.deepcopy(fixture.SESSIONS["other"])
+    head, _, _ = session["access_token"].split(".")
+    user = session["user"]
+    user.update(id=f"00000000-0000-4000-8000-00000000020{number}", email=f"{who}@example.test", user_metadata=details)
+    claims = {"sub": user["id"], "iat": session["expires_at"] - 3600, "exp": session["expires_at"], "email": user["email"],
+              "aud": "authenticated", "iss": AUTH + "/auth/v1", "role": "authenticated"}
+    body = f"{head}.{fixture.b64(json.dumps(claims).encode())}"
+    signed = fixture.hmac.new(b"dashboard-local-fixture-only", body.encode(), fixture.hashlib.sha256).digest()
+    session["access_token"] = f"{body}.{fixture.b64(signed)}"
+    fixture.SESSIONS[who] = session
+
+
+class SignInServer(fixture.FixtureServer):
+    """Supabase's calls to make an account with the secret key, and to sign in with its password."""
+
+    passwords = {}
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.path == "/auth/v1/admin/users":
+            assert self.headers["apikey"] == SECRET and body["email_confirm"] is True
+            who = body["email"].split("@")[0]
+            if who in fixture.SESSIONS:
+                return self.respond({"error_code": "email_exists"}, 422)
+            add_person(who, 3, body["user_metadata"])
+            self.passwords[body["email"]] = body["password"]
+            return self.respond(fixture.SESSIONS[who]["user"])
+        if self.path == "/auth/v1/token?grant_type=password" and self.passwords.get(body["email"]) == body["password"]:
+            return self.respond(fixture.SESSIONS[body["email"].split("@")[0]])
+        return self.respond({}, 400)
+
+
+def excel(*rows, sheet=None):
+    book = load_workbook(io.BytesIO(sheet)) if sheet else Workbook()
+    for row in rows:
+        book.worksheets[0].append(row)
+    file = io.BytesIO()
+    book.save(file)
+    return {"name": "learners.xlsx", "mimeType": "application/octet-stream", "buffer": file.getvalue()}
+
+
+def uploads(head, head_context, person, django, mailbox):
+    """The school uploads its learners, and one of them opens an account from the email."""
+    template = head_context.request.get(ORIGIN + "/api/school-learners/template")
+    assert template.status == 200
+    sheet = template.body()
+    names = ["Zanele Radebe", "Yusuf Adams", "Xolani Ngcobo", "Wendy Smit"]
+    scopes = [("CAPS", "Grade 10"), ("IEB", 11), ("NCV", "Level 2"), ("CAPS", "Grade 8")]
+    rows = [(*name.split(), f"{name.split()[0].lower()}@example.test", *scope, "A")
+            for name, scope in zip(names, scopes, strict=True)]
+    head.goto(ORIGIN + "/school")
+    file = head.get_by_label("Your filled-in Excel file")
+    send = head.get_by_role("button", name="Upload and email the learners")
+    file.set_input_files(excel(*rows, ("Ann", "Nel", "no address", "CAPS", "Grade 5"), sheet=sheet))
+    head.locator('form:has([name="file"]) [name="permission"]').check()
+    send.click()
+    faults = head.get_by_role("alert").filter(has_text="Nothing was saved or emailed")
+    expect(faults).to_contain_text("Learners, row 6: write a grade from Grade 8 to Grade 12.")
+    picture(head, "upload-faults", full=False)
+    file.set_input_files(excel(*rows, sheet=sheet))
+    send.click()
+    expect(head.get_by_role("status").filter(has_text="4 learners are on your list, 4 of them new.")).to_be_visible()
+    expect(head.get_by_text("4 emails are waiting to go out.")).to_be_visible()
+    fixture.layout_fits(head)
+    picture(head, "upload-done", full=False)
+    django("from content.school_account_tasks import deliver_school_emails; deliver_school_emails()")
+    letters = [email.message_from_bytes(path.read_bytes(), policy=email.policy.default) for path in Path(mailbox).iterdir()]
+    letter = next(item for item in letters if item["To"] == "zanele@example.test")
+    text = letter.get_body(("plain",)).get_content()
+    link = re.search(r"http\S+/welcome/[\w-]+", text)[0]
+    number = re.search(r"STU-\d{4}-\d{5}", text)[0]
+    if PICTURES:
+        Path(PICTURES, "learner-email.html").write_text(letter.get_body(("html",)).get_content())
+    head.goto(ORIGIN + "/school?status=waiting")
+    expect(head.get_by_text("Emailed, has not opened the account yet")).to_have_count(4)
+    picture(head, "upload-list")
+
+    context, page = person("nobody", 390, 844, signed=False)
+    page.goto(link)
+    expect(page.get_by_role("heading", name="Welcome, Zanele")).to_be_visible()
+    expect(page.get_by_text(number)).to_be_visible()
+    fixture.layout_fits(page)
+    picture(page, "welcome-phone", full=False)
+    page.get_by_label("Choose a password").fill(PASSWORD)
+    page.get_by_label("Type the password again").fill(PASSWORD + "x")
+    page.locator('[name="terms"]').check()
+    page.get_by_role("button", name="Open my account").click()
+    expect(page.get_by_text("The two passwords are not the same.")).to_be_visible()
+    page.get_by_label("Choose a password").fill(PASSWORD)
+    page.get_by_label("Type the password again").fill(PASSWORD)
+    page.locator('[name="terms"]').check()
+    page.get_by_role("button", name="Open my account").click()
+    page.wait_for_url("**/account/complete-profile**")
+    expect(page.get_by_role("heading", name="Complete your registration")).to_be_visible()
+    # The school gave the grade and the name of the school, so only the rest is asked.
+    expect(page.locator('[name="mobile"]')).to_be_visible()
+    expect(page.locator('[name="institution"], [name="curriculum"]')).to_have_count(0)
+    fixture.layout_fits(page)
+    picture(page, "welcome-details-phone", full=False)
+    # They finish, and get the number from the email. The details page has its own test.
+    fixture.SESSIONS["zanele"]["user"]["user_metadata"] |= {
+        name: value for name, value in fixture.SESSIONS["other"]["user"]["user_metadata"].items()
+        if name in ("mobile", "country", "province", "city", "is_adult", "parent_name", "parent_email")}
+    page.goto(ORIGIN + "/dashboard")
+    expect(page.get_by_text(number).first).to_be_visible()
+    expect(page.get_by_role("heading", name="Share your progress with Baleni Secondary School?")).to_be_visible()
+    page.goto(link)
+    expect(page.get_by_role("heading", name="This link does not work any more")).to_be_visible()
+    context.close()
+
+
 def add_people():
     """Two people without any student details: the head of a school and a teacher."""
     for who, first, number in (("head", "Nomsa", 1), ("teacher", "Thabo", 2)):
-        session = copy.deepcopy(fixture.SESSIONS["other"])
-        head, _, _ = session["access_token"].split(".")
-        user = session["user"]
-        user.update(id=f"00000000-0000-4000-8000-00000000020{number}", email=f"{who}@example.test",
-                    user_metadata={"first_name": first, "last_name": "Fixture"})
-        claims = {"sub": user["id"], "iat": session["expires_at"] - 3600, "exp": session["expires_at"], "email": user["email"],
-                  "aud": "authenticated", "iss": AUTH + "/auth/v1", "role": "authenticated"}
-        body = f"{head}.{fixture.b64(json.dumps(claims).encode())}"
-        signed = fixture.hmac.new(b"dashboard-local-fixture-only", body.encode(), fixture.hashlib.sha256).digest()
-        session["access_token"] = f"{body}.{fixture.b64(signed)}"
-        fixture.SESSIONS[who] = session
+        add_person(who, number, {"first_name": first, "last_name": "Fixture"})
 
 
 def picture(page, name, full=True):
@@ -83,7 +194,7 @@ def picture(page, name, full=True):
         page.screenshot(path=str(Path(PICTURES, f"{name}.png")), full_page=full)
 
 
-def journey(browser, django):
+def journey(browser, django, mailbox):
     def person(who, width=1280, height=900, signed=True):
         context = fixture.signed_context(browser, ORIGIN, width, height, who=who, signed=signed)
         return context, context.new_page()
@@ -193,6 +304,7 @@ def journey(browser, django):
     expect(head.get_by_text("can no longer sign in")).to_be_visible()
     teacher.goto(ORIGIN + "/school")
     expect(teacher.get_by_role("heading", name="Open your school’s account")).to_be_visible()
+    uploads(head, head_context, person, django, mailbox)
     for context in (head_context, teacher_context, learner_context, other_context):
         context.close()
     print("SCHOOL_ACCOUNTS_PASSED", flush=True)
@@ -200,18 +312,20 @@ def journey(browser, django):
 
 def main():
     add_people()
-    auth = ThreadingHTTPServer(("127.0.0.1", fixture.AUTH_PORT), fixture.FixtureServer)
+    auth = ThreadingHTTPServer(("127.0.0.1", fixture.AUTH_PORT), SignInServer)
     Thread(target=auth.serve_forever, daemon=True).start()
     with tempfile.TemporaryDirectory() as temp:
         # Do not inherit any real AWS, database, mail, or provider credentials.
         env = {k: os.environ[k] for k in ("PATH", "HOME", "LANG") if k in os.environ}
         env.update(DJANGO_DEBUG="1", DATABASE_URL=f"sqlite:///{temp}/db.sqlite3", PYTHONPATH=temp,
                    DJANGO_SETTINGS_MODULE="school_test_settings", SUPABASE_URL=AUTH, SUPABASE_PUBLISHABLE_KEY=KEY,
+                   SUPABASE_SECRET_KEY=SECRET, PUBLIC_SITE_URL=ORIGIN,
                    SITE_URL=ORIGIN, CMS_API_URL=API + "/api/v1", HOST="127.0.0.1", PORT="3011")
         Path(temp, "school_test_settings.py").write_text(
             "from amaris_cms.settings import *\n"
             "CACHES = {alias: {'BACKEND': 'django.core.cache.backends.locmem.LocMemCache', "
             "'LOCATION': alias} for alias in CACHES}\n"
+            f"EMAIL_BACKEND, EMAIL_FILE_PATH = 'django.core.mail.backends.filebased.EmailBackend', {temp + '/mail'!r}\n"
             # The dashboard asks several things at once, and SQLite takes one writer at a time.
             "DATABASES['default']['OPTIONS'] = {'timeout': 20, 'transaction_mode': 'IMMEDIATE'}\n"
         )
@@ -232,7 +346,7 @@ def main():
             wait_http(ORIGIN + "/schools")
             with sync_playwright() as driver:
                 browser = driver.chromium.launch(executable_path=os.getenv("CHROMIUM_EXECUTABLE"), args=["--no-sandbox"])
-                journey(browser, django)
+                journey(browser, django, temp + "/mail")
                 browser.close()
         finally:
             for process in processes:

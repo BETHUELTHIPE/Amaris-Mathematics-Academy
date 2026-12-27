@@ -6,6 +6,7 @@
 @source "../components/site";
 @source "../components/tutor";
 @source "../components/library";
+@source "../components/school";
 @source "../components/documents";
 @source "../components/ui/alert.tsx";
 @source "../components/ui/button.tsx";

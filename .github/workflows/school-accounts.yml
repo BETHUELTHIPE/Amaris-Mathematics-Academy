@@ -5,12 +5,15 @@ on:
       - .github/workflows/school-accounts.yml
       - frontend/e2e/school_accounts.py
       - backend/content/school_account_*.py
-      - backend/content/services/school_accounts.py
+      - backend/content/services/school_*.py
       - frontend/app/school/**
       - frontend/app/schools/**
       - frontend/app/join-school/**
+      - frontend/app/welcome/**
+      - frontend/app/api/school-learners/**
       - frontend/components/school/**
       - frontend/lib/school-*.ts
+      - frontend/lib/student-welcome.ts
 permissions:
   contents: read
 jobs:

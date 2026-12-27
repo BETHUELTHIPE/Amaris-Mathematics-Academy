@@ -1,7 +1,8 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { addLearnersAction, applyForSchool, newJoinCodeAction, removeLearnerAction } from "@/app/school/actions";
+import { addLearnersAction, applyForSchool, newJoinCodeAction, removeLearnerAction, sendAgainAction } from "@/app/school/actions";
 import { CopyLink } from "@/components/school/copy-link";
+import { UploadLearners } from "@/components/school/upload-learners";
 import { SchoolWorkspace } from "@/components/school/workspace";
 import { card, field, primary, secondary } from "@/components/school/workspace-styles";
 import { SchoolField } from "@/components/site/school-field";
@@ -92,10 +93,19 @@ function AddLearners({ school }: { school: OpenSchool }) {
   const link = `${getSiteUrl()}/join-school/${school.join_code}`;
   return <section aria-labelledby="add-learners" className={card}>
     <h2 id="add-learners" className="text-xl font-semibold">Add learners</h2>
-    <div className="mt-4 grid min-w-0 gap-7 lg:grid-cols-2">
+    {school.uploads && <div className="mt-4 grid min-w-0 gap-4 border-b border-[#e6ecf4] pb-7 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] lg:gap-7">
       <div className="min-w-0">
-        <h3 className="font-semibold">Share your school’s link</h3>
-        <p className="mt-1 text-sm leading-6 text-[#455775]">This is the quickest way. Send the link to your class groups. Each learner signs in, or registers, and agrees to share.</p>
+        <h3 className="font-semibold">Upload an Excel sheet</h3>
+        <p className="mt-1 text-sm leading-6 text-[#455775]">For Grades 8 to 12 (CAPS or IEB) and NC(V) Levels 2 to 4. We give each learner a student number and email them how to sign in. Each learner chooses their own password.</p>
+        <p className="mt-3 text-sm leading-6 text-[#455775]">Emails go out in turn, a few hundred a day. The learner list shows who has theirs.</p>
+        {school.counts.emails > 0 && <p className="mt-3 text-sm font-semibold">{school.counts.emails === 1 ? "1 email is" : `${school.counts.emails} emails are`} waiting to go out.</p>}
+      </div>
+      <UploadLearners />
+    </div>}
+    <div className={`${school.uploads ? "mt-7" : "mt-4"} grid min-w-0 gap-7 lg:grid-cols-2`}>
+      <div className="min-w-0">
+        <h3 className="font-semibold">{school.uploads ? "Or share your school’s link" : "Share your school’s link"}</h3>
+        <p className="mt-1 text-sm leading-6 text-[#455775]">Send the link to your class groups. Each learner signs in, or registers, and agrees to share.</p>
         <div className="mt-3"><CopyLink link={link} /></div>
         <p className="mt-3 text-sm text-[#455775]">School code: <strong className="font-mono text-base tracking-wider text-[#0b2347]">{school.join_code?.replace(/^(.{4})/, "$1-")}</strong></p>
         <form action={newJoinCodeAction} className="mt-1"><button className="min-h-11 text-sm font-semibold text-[#1f5bbd] underline underline-offset-4">Make a new link and stop this one</button></form>
@@ -113,6 +123,10 @@ function AddLearners({ school }: { school: OpenSchool }) {
 
 const seen = new Intl.DateTimeFormat("en-ZA", { day: "numeric", month: "short", year: "numeric", timeZone: "Africa/Johannesburg" });
 const told = { waiting: "Has not answered yet", stopped: "Does not share" };
+const emailed = {
+  "": "", queued: "Email waiting to go out", sent: "Emailed, has not opened the account yet",
+  opened: "Opened the account, has not answered yet", failed: "The email could not be sent. Check the address.",
+};
 
 function LearnerList({ school, list, query }: { school: OpenSchool; list: LearnersPage | null; query: URLSearchParams }) {
   const filtered = ["q", "level", "status"].some((name) => query.has(name));
@@ -129,7 +143,7 @@ function LearnerList({ school, list, query }: { school: OpenSchool; list: Learne
       <input name="q" type="search" defaultValue={query.get("q") ?? ""} aria-label="Name, class or student number" placeholder="Name, class or student number" className={field} />
       <select name="level" defaultValue={query.get("level") ?? ""} aria-label="Grade" className={field}>
         <option value="">All grades</option>
-        {school.grades.map(({ level }) => <option key={level}>{level}</option>)}
+        {school.listed.map((level) => <option key={level}>{level}</option>)}
       </select>
       {manager && <select name="status" defaultValue={query.get("status") ?? ""} aria-label="Sharing" className={field}>
         <option value="">All answers</option>
@@ -154,9 +168,9 @@ function LearnerList({ school, list, query }: { school: OpenSchool; list: Learne
 }
 
 function LearnerRow({ learner }: { learner: SchoolLearner }) {
-  const { id, name, class_name, status, email, student_number, level, curriculum, mark, attended, missed, progress, last_seen } = learner;
+  const { id, name, class_name, status, email, invite, student_number, level, curriculum, mark, attended, missed, progress, last_seen } = learner;
   const shares = status === "agreed";
-  const about = [level && `${level} ${curriculum}`, class_name && `Class ${class_name}`, student_number || email].filter(Boolean).join(" · ");
+  const about = [level && (level.startsWith("NCV") ? level : `${level} ${curriculum}`), class_name && `Class ${class_name}`, student_number, !shares && name && email].filter(Boolean).join(" · ");
   return <li className="grid min-w-0 gap-3 py-4 md:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] md:items-center">
     <div className="min-w-0 [overflow-wrap:anywhere]">
       {shares ? <Link href={`/school/learners/${id}`} prefetch={false} className="inline-flex min-h-6 font-semibold text-[#1f5bbd] hover:underline">{name || "Learner"}</Link>
@@ -171,11 +185,17 @@ function LearnerRow({ learner }: { learner: SchoolLearner }) {
         ["Last seen", last_seen ? seen.format(new Date(last_seen)) : "Not yet"],
       ].map(([label, value]) => <div key={label} className="min-w-0"><dt className="text-[#526781]">{label}</dt><dd className="font-semibold tabular-nums">{value}</dd></div>)}
     </dl> : <div className="flex flex-wrap items-center justify-between gap-x-4 text-sm font-semibold text-[#526781]">
-      <p>{told[status]}</p>
-      <form action={removeLearnerAction}>
-        <input type="hidden" name="learner" value={id} />
-        <button aria-label={`Remove ${name || email} from the list`} className="min-h-11 text-[#1f5bbd] underline underline-offset-4">Remove</button>
-      </form>
+      <p className={invite === "failed" ? "text-red-800" : ""}>{emailed[invite] || told[status]}</p>
+      <div className="flex gap-5 text-[#1f5bbd]">
+        {invite && invite !== "queued" && <form action={sendAgainAction}>
+          <input type="hidden" name="learner" value={id} />
+          <button aria-label={`Send ${name || email} a new email`} className="min-h-11 underline underline-offset-4">Send again</button>
+        </form>}
+        <form action={removeLearnerAction}>
+          <input type="hidden" name="learner" value={id} />
+          <button aria-label={`Remove ${name || email} from the list`} className="min-h-11 underline underline-offset-4">Remove</button>
+        </form>
+      </div>
     </div>}
   </li>;
 }
