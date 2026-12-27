@@ -936,22 +936,27 @@ def expire_unpaid_video_requests(_self) -> int:
     )
     from .services.video_requests import video_request_document_storage
 
-    count = 0
+    count, failure = 0, None
     for item in expired:
-        with transaction.atomic():
-            locked = VideoRequest.objects.select_for_update().get(pk=item.pk)
-            if locked.status != VideoRequest.Status.PENDING_PAYMENT or locked.payment_expires_at > timezone.now():
-                continue
-            # Payment callbacks lock this same row. Recheck before touching
-            # storage so a verified payment cannot lose its supporting files.
-            # Retain metadata if storage fails so the next task can retry.
-            for document in locked.documents.all():
-                video_request_document_storage(document.storage_path).delete(document.storage_path)
-            locked.documents.all().delete()
-            locked.status = VideoRequest.Status.CANCELLED
-            locked.save(update_fields=("status", "updated_at"))
-            alert_closed_unpaid(locked)
-            count += 1
+        try:
+            with transaction.atomic():
+                locked = VideoRequest.objects.select_for_update().get(pk=item.pk)
+                if locked.status != VideoRequest.Status.PENDING_PAYMENT or locked.payment_expires_at > timezone.now():
+                    continue
+                # Payment callbacks lock this same row. Recheck before touching
+                # storage so a verified payment cannot lose its supporting files.
+                # Retain metadata if storage fails so the next task can retry.
+                for document in locked.documents.all():
+                    video_request_document_storage(document.storage_path).delete(document.storage_path)
+                locked.documents.all().delete()
+                locked.status = VideoRequest.Status.CANCELLED
+                locked.save(update_fields=("status", "updated_at"))
+                alert_closed_unpaid(locked)
+                count += 1
+        except Exception as error:  # one request whose files can't be removed must not hold up the others
+            failure = error
+    if failure:
+        raise failure
     return count
 
 
