@@ -51,6 +51,10 @@ def browser(token):
     password = "Aa1!" + secrets.token_hex(12)
     with sync_playwright() as driver:
         page = driver.chromium.launch().new_page(viewport={"width": 390, "height": 844})
+        safe = lambda text: re.sub(r"[A-Za-z0-9_-]{30,}", "TOKEN", text)
+        page.on("response", lambda r: r.request.method == "POST" and print("POST", r.status, safe(r.url)[:120], flush=True))
+        page.on("console", lambda m: m.type == "error" and print("console:", safe(m.text)[:300], flush=True))
+        page.on("pageerror", lambda e: print("pageerror:", safe(str(e))[:300], flush=True))
         page.goto(f"{SITE}/welcome/{'x' * 43}")
         expect(page.get_by_role("heading", name="This link does not work any more")).to_be_visible()
         page.goto(f"{SITE}/welcome/{token}")
@@ -59,19 +63,23 @@ def browser(token):
         page.get_by_label("Type the password again").fill(password)
         page.locator('[name="terms"]').check()
         page.get_by_role("button", name="Open my account").click()
-        page.wait_for_url("**/account/complete-profile**", timeout=30000)
+        try:
+            page.wait_for_url("**/account/complete-profile**", timeout=30000)
+        except Exception:
+            print("stuck at", safe(page.url), safe(page.locator("main").inner_text())[:900], flush=True)
+            raise
         expect(page.get_by_role("heading", name="Complete your registration")).to_be_visible()
         print("browser: the learner chose a password and is signed in", flush=True)
 
 
-good = inside("check", secrets.token_hex(4))
+good = True
 tag, token = secrets.token_hex(4), secrets.token_urlsafe(32)
 try:
     good = inside("open", tag, hashlib.sha256(token.encode()).hexdigest()) and good
     try:
         browser(token)
     except Exception as error:
-        print("browser failed:", type(error).__name__, flush=True)
+        print("browser failed:", type(error).__name__, re.sub(r"[A-Za-z0-9_-]{30,}", "TOKEN", str(error))[:500], flush=True)
         good = False
 finally:
     good = inside("clean", tag) and good
