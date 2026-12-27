@@ -55,7 +55,7 @@ def browser(tag, password):
         expect(page.get_by_role("heading", name="Create your teacher account")).to_be_visible()
         page.wait_for_timeout(2000)
         page.locator('[name="institution"]').press_sequentially("Pretoria Boys", delay=60)
-        page.get_by_role("option").first.click()
+        page.locator('li[role="option"]').first.click()
         expect(page.get_by_text("Chosen:")).to_be_visible()
         page.locator('[value="caps:Grade 11"]').check()
         page.locator('[name="teachingSubject"][value="Mathematics"]').check()
