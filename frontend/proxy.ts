@@ -9,6 +9,10 @@ export const config = {
   matcher: [
     "/tutor/:path*",
     "/api/tutor-applications/:path*",
+    "/school/:path*",
+    "/schools/:path*",
+    "/join-school/:path*",
+    "/api/school-learners",
     "/dashboard/:path*",
     "/documents/:path*",
     "/checkout/:path*",

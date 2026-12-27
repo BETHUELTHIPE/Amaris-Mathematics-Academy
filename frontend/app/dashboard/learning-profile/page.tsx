@@ -5,7 +5,8 @@ import { StudentDashboardShell } from "@/components/site/student-dashboard-shell
 import { requireVerifiedStudent } from "@/lib/auth";
 import { NewYearGrade } from "@/components/site/new-year-grade";
 import { SchoolField } from "@/components/site/school-field";
-import { getNewYear, getStudentCurriculum, getStudentSchool } from "@/lib/student-api";
+import { SchoolSharingPanel } from "@/components/site/school-sharing";
+import { getNewYear, getSchoolSharing, getStudentCurriculum, getStudentSchool } from "@/lib/student-api";
 import { curriculumDisplay } from "@/lib/student-curriculum";
 import { changeSchool, selectStudentCurriculum } from "./actions";
 
@@ -14,9 +15,9 @@ export const metadata: Metadata = { title: "Learning profile", robots: { index: 
 
 export default async function LearningProfile({ searchParams }: { searchParams: Promise<{ error?: string; school?: string }> }) {
   await requireVerifiedStudent("/dashboard/learning-profile");
-  const [scope, newYear, school, { error, school: schoolSaved }] = await Promise.all([
+  const [scope, newYear, school, sharing, { error, school: schoolSaved }] = await Promise.all([
     getStudentCurriculum().catch(() => undefined), getNewYear().catch(() => null),
-    getStudentSchool().catch(() => null), searchParams,
+    getStudentSchool().catch(() => null), getSchoolSharing().catch(() => []), searchParams,
   ]);
 
   return <StudentDashboardShell active="profile" title="Learning profile" description="Your saved curriculum and level determine the learning materials you can access.">
@@ -48,5 +49,6 @@ export default async function LearningProfile({ searchParams }: { searchParams: 
         <button className="min-h-12 w-fit rounded-xl bg-[#0b2a5b] px-5 py-3 font-semibold text-white">Save school</button>
       </form>
     </section>}
+    <SchoolSharingPanel schools={sharing} />
   </StudentDashboardShell>;
 }

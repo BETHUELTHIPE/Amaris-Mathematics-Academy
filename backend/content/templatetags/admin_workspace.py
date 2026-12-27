@@ -24,6 +24,7 @@ GROUPS = (
         (
             "content.studentrecord",
             "content.school",
+            "content.schoolaccount",
             "content.enrollment",
             "content.contactenquiry",
             "content.studentalert",
