@@ -27,8 +27,10 @@ workers = env_int("WEB_CONCURRENCY", 3)
 timeout = env_int("GUNICORN_TIMEOUT", 60)
 graceful_timeout = env_int("GUNICORN_GRACEFUL_TIMEOUT", 30)
 keepalive = env_int("GUNICORN_KEEPALIVE", 5)
-max_requests = env_int("GUNICORN_MAX_REQUESTS", 1000)
-max_requests_jitter = env_int("GUNICORN_MAX_REQUESTS_JITTER", 100)
+# A worker starts afresh after this many requests, in case it slowly takes up more memory. Starting takes
+# several seconds of a whole processor, and 100 busy students send 1,000 requests in a few seconds.
+max_requests = env_int("GUNICORN_MAX_REQUESTS", 50000)
+max_requests_jitter = env_int("GUNICORN_MAX_REQUESTS_JITTER", 10000)
 worker_tmp_dir = "/dev/shm"
 accesslog = "-"
 # Privacy-preserving access log: omit client IP, query strings, referrer and user-agent.

@@ -7,7 +7,7 @@ import { pathToFileURL } from "node:url";
 
 const RESTART_AFTER_MS = 1000;
 const wanted = Number.parseInt(process.env.WEB_WORKERS ?? "", 10);
-const count = wanted > 0 ? wanted : Math.min(3, availableParallelism());
+const count = wanted > 0 ? wanted : Math.min(4, availableParallelism());
 const page = process.argv[2] ?? ".output/server/worker.mjs";
 
 if (cluster.isPrimary) {
