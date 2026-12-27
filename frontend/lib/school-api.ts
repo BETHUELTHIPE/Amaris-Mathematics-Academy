@@ -18,7 +18,11 @@ export type OpenSchool = {
   role: "manager" | "teacher";
   levels: string[];
   join_code?: string;
-  counts: { agreed: number; waiting: number; stopped: number; active: number; mark: number | null; progress: number | null };
+  /** Whether this website can open accounts for learners that a school uploads. */
+  uploads?: boolean;
+  /** The grades to choose from in the learner list. */
+  listed: string[];
+  counts: { emails: number; agreed: number; waiting: number; stopped: number; active: number; mark: number | null; progress: number | null };
   grades: { level: string; learners: number }[];
 };
 
@@ -27,6 +31,8 @@ export type SchoolLearner = {
   name: string;
   class_name: string;
   status: "waiting" | "agreed" | "stopped";
+  /** The email with the learner's sign-in details. Empty when the school did not upload them. */
+  invite: "" | "queued" | "sent" | "opened" | "failed";
   email: string;
   student_number: string;
   level: string;
@@ -54,7 +60,7 @@ export type SchoolPerson = {
 
 /** An answer from the school service that the person can read. */
 export class SchoolApiError extends Error {
-  constructor(public readonly status: number, message: string) { super(message); }
+  constructor(public readonly status: number, message: string, public readonly problems: string[] = []) { super(message); }
 }
 
 const unavailable = "School accounts are not available right now. Please try again shortly.";
@@ -64,6 +70,7 @@ export async function schoolRequest(path: string, method: "GET" | "POST" | "DELE
   if (!token) throw new SchoolApiError(401, "Your session has ended. Please sign in again.");
   const configured = (env as unknown as { CMS_API_URL?: string }).CMS_API_URL || process.env.CMS_API_URL;
   if (!configured) throw new SchoolApiError(503, unavailable);
+  const upload = data instanceof FormData;
   let response: Response;
   try {
     response = await fetchPrivateUpstream(`${normalizeCmsApiBaseUrl(configured)}/school/${path}`, {
@@ -71,23 +78,24 @@ export async function schoolRequest(path: string, method: "GET" | "POST" | "DELE
       headers: {
         Accept: "application/json, */*",
         Authorization: `Bearer ${token}`,
-        ...(data === undefined ? {} : { "Content-Type": "application/json" }),
+        ...(data === undefined || upload ? {} : { "Content-Type": "application/json" }),
       },
-      ...(data === undefined ? {} : { body: JSON.stringify(data) }),
+      ...(data === undefined ? {} : { body: upload ? data : JSON.stringify(data) }),
       cache: "no-store",
-      signal: AbortSignal.timeout(20_000),
+      signal: AbortSignal.timeout(upload ? 60_000 : 20_000),
     });
   } catch {
     throw new SchoolApiError(503, unavailable);
   }
   if (response.ok) return response;
   // Only sentences the school service wrote for people are shown.
-  const body = await response.json().catch(() => null) as { detail?: unknown } | null;
+  const body = await response.json().catch(() => null) as { detail?: unknown; problems?: unknown } | null;
   const known = [403, 409].includes(response.status) && typeof body?.detail === "string";
   const message = known ? String(body?.detail).slice(0, 250)
     : response.status === 400 ? "Check the details and try again."
       : response.status === 404 ? "This learner does not share their progress with your school." : unavailable;
-  throw new SchoolApiError(response.status, message);
+  const problems = response.status === 400 && Array.isArray(body?.problems) ? body.problems.map((problem) => String(problem).slice(0, 300)) : [];
+  throw new SchoolApiError(response.status, message, problems);
 }
 
 async function read<T>(path: string): Promise<T> {

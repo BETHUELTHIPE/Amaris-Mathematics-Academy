@@ -44,15 +44,19 @@ from .payfast_views import PayFastITNView
 from .rum import collect_web_vitals
 from .school_account_views import (
     SchoolApplyView,
+    SchoolInviteView,
     SchoolJoinCodeView,
     SchoolLearnersExcelView,
     SchoolLearnersView,
     SchoolLearnerView,
     SchoolStaffMemberView,
     SchoolStaffView,
+    SchoolUploadTemplateView,
+    SchoolUploadView,
     SchoolView,
     StudentSchoolCodeView,
     StudentSchoolSharingView,
+    WelcomeView,
 )
 from .school_views import SchoolSearchView, StudentSchoolView
 from .student_presence import StudentPresenceView
@@ -273,6 +277,10 @@ urlpatterns = [
     path("school/join-code/", SchoolJoinCodeView.as_view(), name="school-join-code"),
     path("school/learners/", SchoolLearnersView.as_view(), name="school-learners"),
     path("school/learners/excel/", SchoolLearnersExcelView.as_view(), name="school-learners-excel"),
+    path("school/learners/upload/", SchoolUploadView.as_view(), name="school-upload"),
+    path("school/learners/template/", SchoolUploadTemplateView.as_view(), name="school-upload-template"),
+    path("school/learners/<int:pk>/invite/", SchoolInviteView.as_view(), name="school-invite"),
+    path("student/welcome/<str:token>/", WelcomeView.as_view(), name="student-welcome"),
     path("school/learners/<int:pk>/", SchoolLearnerView.as_view(), name="school-learner"),
     path("school/staff/", SchoolStaffView.as_view(), name="school-staff"),
     path("school/staff/<int:pk>/", SchoolStaffMemberView.as_view(), name="school-staff-member"),

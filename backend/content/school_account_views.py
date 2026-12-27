@@ -13,7 +13,8 @@ from openpyxl import Workbook
 from openpyxl.styles import Font
 from rest_framework import serializers
 from rest_framework.exceptions import APIException, PermissionDenied
-from rest_framework.permissions import IsAuthenticated
+from rest_framework.parsers import MultiPartParser
+from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -21,9 +22,9 @@ from .course_upload import XLSX_TYPE
 from .live_students import student_progress
 from .models import Enrollment, StudentRecord
 from .school_account_models import SchoolAccount, SchoolLearner, SchoolStaff
-from .services import school_accounts
+from .services import school_accounts, school_uploads
 from .services.school_accounts import SchoolAccountError
-from .student_curriculum import COURSE_LEVELS
+from .student_curriculum import COURSE_LEVELS, CURRICULUM_CHOICES
 from .student_page_models import StudentPageView
 from .student_views import StudentAPIView
 from .tutor_academic_models import TutorAcademicRecord
@@ -112,6 +113,8 @@ class LearnerRowSerializer(serializers.Serializer):
     name = serializers.CharField()
     class_name = serializers.CharField(allow_blank=True)
     status = serializers.ChoiceField(choices=Shares.choices)
+    # What became of the email with the learner's sign-in details. Empty when the school did not upload them.
+    invite = serializers.ChoiceField(choices=("", "queued", "sent", "opened", "failed"), allow_blank=True)
     # Only the address the school typed itself. A learner who joined with the link shares no address.
     email = serializers.CharField(allow_blank=True)
     student_number = serializers.CharField(allow_blank=True)
@@ -126,6 +129,16 @@ class LearnerRowSerializer(serializers.Serializer):
     last_seen = serializers.DateTimeField(allow_null=True)
 
 
+def invite_state(link: SchoolLearner) -> str:
+    if not link.invite_wanted_at or link.status != Shares.WAITING:
+        return ""
+    if link.opened_at:
+        return "opened"
+    if link.invited_at:
+        return "sent"
+    return "failed" if link.invite_tries >= school_uploads.MAX_TRIES else "queued"
+
+
 def learner_rows(learners) -> list[dict]:
     learners = list(learners)
     known = figures([link.student_id for link in learners if link.status == Shares.AGREED])
@@ -138,10 +151,14 @@ def learner_rows(learners) -> list[dict]:
                 "name": f"{student.first_name} {student.last_name}".strip() if student else link.name,
                 "class_name": link.class_name,
                 "status": link.status,
+                "invite": invite_state(link),
                 "email": link.email if link.added_by_school else "",
-                "student_number": (student.student_number or "") if student else "",
-                "level": student.academic_level if student else "",
-                "curriculum": student.get_curriculum_display() if student else "",
+                # Before a learner agrees, the school sees only what it uploaded and the number kept for them.
+                "student_number": (student.student_number or "") if student else link.student_number,
+                "level": student.academic_level if student else link.academic_level,
+                "curriculum": (
+                    student.get_curriculum_display() if student else dict(CURRICULUM_CHOICES).get(link.curriculum, "")
+                ),
                 **{"mark": None, "marked": 0, "attended": 0, "missed": 0, "progress": None, "courses": 0},
                 "last_seen": None,
                 **(known.get(student.pk, {}) if student else {}),
@@ -160,6 +177,8 @@ class SchoolStateSerializer(serializers.Serializer):
     join_code = serializers.CharField(required=False)
     counts = serializers.DictField(required=False)
     grades = serializers.ListField(child=serializers.DictField(), required=False)
+    uploads = serializers.BooleanField(required=False)
+    listed = serializers.ListField(child=serializers.CharField(), required=False)
 
 
 class SchoolView(SchoolAPIView):
@@ -182,6 +201,8 @@ class SchoolView(SchoolAPIView):
         mark, progress = marks.aggregate(n=Avg("score"))["n"], courses.aggregate(n=Avg("progress_percent"))["n"]
         manager = person.role == SchoolStaff.Role.MANAGER
         grades = agreed.order_by().values("student__academic_level").annotate(n=Count("pk"))
+        listed = {row["student__academic_level"] for row in grades}
+        listed.update(learners.exclude(status=Shares.AGREED).values_list("academic_level", flat=True))
         order = {level: place for place, level in enumerate(ALL_LEVELS)}
         return Response(
             {
@@ -191,15 +212,21 @@ class SchoolView(SchoolAPIView):
                 "name": person.name,
                 "role": person.role,
                 "levels": person.levels,
-                **({"join_code": person.account.join_code} if manager else {}),
+                **(
+                    {"join_code": person.account.join_code, "uploads": school_uploads.uploads_ready()}
+                    if manager
+                    else {}
+                ),
                 "counts": {
                     "agreed": agreed.count(),
                     "waiting": learners.filter(status=Shares.WAITING).count(),
                     "stopped": learners.filter(status=Shares.STOPPED).count(),
+                    "emails": school_uploads.waiting_emails().filter(account=person.account).count() if manager else 0,
                     "active": active.values("student").distinct().count(),
                     "mark": None if mark is None else round(mark),
                     "progress": None if progress is None else round(progress),
                 },
+                "listed": sorted(listed & order.keys(), key=lambda level: order[level]),
                 "grades": sorted(
                     ({"level": row["student__academic_level"], "learners": row["n"]} for row in grades),
                     key=lambda row: order.get(row["level"], len(order)),
@@ -277,16 +304,18 @@ class AddedSerializer(serializers.Serializer):
     wrong = serializers.ListField(child=serializers.CharField())
 
 
+def in_level(level: str) -> Q:
+    """The learner's own grade once they agreed, and until then the grade that the school uploaded."""
+    return Q(status=Shares.AGREED, student__academic_level=level) | (~Q(status=Shares.AGREED) & Q(academic_level=level))
+
+
 def filtered_learners(request, person):
     form = LearnerFilterSerializer(data=request.query_params)
     form.is_valid(raise_exception=True)
     wanted = form.validated_data
-    # Grade 8 before Grade 10, and learners who have not agreed last: their grade is not the school's to know.
+    # Grade 8 before Grade 10. Learners whose grade the school may not know yet come last.
     grade = Case(
-        *(
-            When(status=Shares.AGREED, student__academic_level=name, then=place)
-            for place, name in enumerate(ALL_LEVELS)
-        ),
+        *(When(in_level(name), then=place) for place, name in enumerate(ALL_LEVELS)),
         default=len(ALL_LEVELS),
         output_field=IntegerField(),
     )
@@ -298,9 +327,10 @@ def filtered_learners(request, person):
             | Q(student__last_name__icontains=word)
             | Q(student__student_number__icontains=word)
         )
-        learners = learners.filter(Q(name__icontains=word) | Q(class_name__icontains=word) | shared)
+        typed = Q(name__icontains=word) | Q(class_name__icontains=word) | Q(student_number__icontains=word)
+        learners = learners.filter(typed | shared)
     if wanted["level"]:
-        learners = learners.filter(status=Shares.AGREED, student__academic_level=wanted["level"])
+        learners = learners.filter(in_level(wanted["level"]))
     if wanted["status"]:
         learners = learners.filter(status=wanted["status"])
     return learners, wanted["page"]
@@ -326,6 +356,123 @@ class SchoolLearnersView(SchoolAPIView):
         form = LearnersInputSerializer(data=request.data)
         form.is_valid(raise_exception=True)
         return Response(school_accounts.add_learners(person.account, form.validated_data["learners"]))
+
+
+class UploadInputSerializer(serializers.Serializer):
+    file = serializers.FileField(max_length=200)
+    # The school answers for having its parents' permission to give us these details.
+    permission = serializers.BooleanField()
+
+    def validate_file(self, file):
+        if not file.name.lower().endswith((".xlsx", ".csv")) or file.size > school_uploads.MAX_FILE_BYTES:
+            raise serializers.ValidationError("Choose an Excel file (.xlsx) of up to 5 MB.")
+        return file
+
+    def validate_permission(self, value):
+        if not value:
+            raise serializers.ValidationError("Tick the box about permission first.")
+        return value
+
+
+class UploadedSerializer(serializers.Serializer):
+    learners = serializers.IntegerField()
+    added = serializers.IntegerField()
+    emails = serializers.IntegerField()
+
+
+class SchoolUploadView(SchoolAPIView):
+    parser_classes = (MultiPartParser,)
+
+    @extend_schema(request=UploadInputSerializer, responses=UploadedSerializer)
+    def post(self, request):
+        """Save every learner in the file and email them, or say what is wrong and save nothing."""
+        person = self.person(manager=True)
+        form = UploadInputSerializer(data=request.data)
+        if not form.is_valid():
+            return Response({"problems": [str(e) for errors in form.errors.values() for e in errors]}, status=400)
+        file = form.validated_data["file"]
+        try:
+            rows = school_uploads.read_learners(file.name, file.read())
+        except school_uploads.UploadProblems as exc:
+            return Response({"problems": exc.problems}, status=400)
+        return Response(school_uploads.upload(person.account, rows))
+
+
+class SchoolUploadTemplateView(SchoolAPIView):
+    @extend_schema(responses={(200, XLSX_TYPE): OpenApiTypes.BINARY})
+    def get(self, request):
+        """An empty sheet with the right headings and the choices for curriculum and grade."""
+        self.person(manager=True)
+        response = HttpResponse(content_type=XLSX_TYPE)
+        response["Content-Disposition"] = 'attachment; filename="amaris-learners.xlsx"'
+        school_uploads.template().save(response)
+        return response
+
+
+class SchoolInviteView(SchoolAPIView):
+    @extend_schema(request=None, responses={204: None})
+    def post(self, request, pk):
+        """Send one learner a new email with a new link."""
+        school_uploads.send_again(self.person(manager=True).account, pk)
+        return Response(status=204)
+
+
+class WelcomeSerializer(serializers.Serializer):
+    name = serializers.CharField()
+    school = serializers.CharField()
+    email = serializers.CharField()
+    student_number = serializers.CharField()
+    level = serializers.CharField()
+
+
+class WelcomeInputSerializer(serializers.Serializer):
+    password = serializers.RegexField(
+        r"^(?=.*[a-z])(?=.*[A-Z])(?=.*[0-9])(?=.*[^A-Za-z0-9]).{12,72}$", trim_whitespace=False
+    )
+    terms = serializers.BooleanField()
+
+    def validate_terms(self, value):
+        if not value:
+            raise serializers.ValidationError("Accept the Terms and Privacy Policy.")
+        return value
+
+
+class WelcomeView(APIView):
+    """Opened with the private link in the learner's email, to choose a password."""
+
+    authentication_classes = ()
+    permission_classes = (AllowAny,)
+    # Every learner arrives through the website's own address, and the link cannot be guessed.
+    throttle_classes = ()
+
+    def finalize_response(self, request, response, *args, **kwargs):
+        response = super().finalize_response(request, response, *args, **kwargs)
+        response["Cache-Control"] = "private, no-store"
+        return response
+
+    @extend_schema(responses=WelcomeSerializer)
+    def get(self, request, token):
+        learner = get_object_or_404(school_uploads.learner_for_link(token))
+        return Response(
+            {
+                "name": learner.first_name,
+                "school": learner.account.school.name,
+                "email": learner.email,
+                "student_number": learner.student_number,
+                "level": learner.academic_level,
+            }
+        )
+
+    @extend_schema(request=WelcomeInputSerializer, responses={201: OpenApiTypes.OBJECT})
+    def post(self, request, token):
+        form = WelcomeInputSerializer(data=request.data)
+        form.is_valid(raise_exception=True)
+        try:
+            email = school_uploads.open_account(token, form.validated_data["password"])
+        except SchoolAccountError as exc:
+            exists = isinstance(exc, school_uploads.AccountExists)
+            return Response({"detail": str(exc), "exists": exists}, status=409)
+        return Response({"email": email}, status=201)
 
 
 class LearnerDetailSerializer(serializers.Serializer):

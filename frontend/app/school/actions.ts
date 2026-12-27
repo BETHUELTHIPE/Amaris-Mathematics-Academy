@@ -60,6 +60,10 @@ export async function removeLearnerAction(form: FormData): Promise<never> {
   return change("/school", "The learner is off your list.", () => schoolRequest(`learners/${wholeNumber(form, "learner")}/`, "DELETE"));
 }
 
+export async function sendAgainAction(form: FormData): Promise<never> {
+  return change("/school", "We are sending this learner a new email. The link in the old one no longer works.", () => schoolRequest(`learners/${wholeNumber(form, "learner")}/invite/`, "POST"));
+}
+
 export async function newJoinCodeAction(): Promise<never> {
   return change("/school", "Your school has a new link. The old one no longer works.", () => schoolRequest("join-code/", "POST"));
 }

@@ -198,6 +198,8 @@ PUBLIC_SITE_URL = os.getenv("PUBLIC_SITE_URL", "http://localhost:3000").rstrip("
 
 SUPABASE_URL = os.getenv("SUPABASE_URL", "")
 SUPABASE_PUBLISHABLE_KEY = os.getenv("SUPABASE_PUBLISHABLE_KEY", "")
+# Makes sign-ins for learners whose school uploaded them. Only the backend may hold it, never the website's pages.
+SUPABASE_SECRET_KEY = os.getenv("SUPABASE_SECRET_KEY", "")
 SUPABASE_AUTH_TIMEOUT_SECONDS = float(os.getenv("SUPABASE_AUTH_TIMEOUT_SECONDS", "4"))
 SUPABASE_AUTH_CACHE_SECONDS = int(os.getenv("SUPABASE_AUTH_CACHE_SECONDS", "15"))
 
@@ -618,6 +620,8 @@ OPENAI_ASSISTANT_TIMEOUT_SECONDS = float(os.getenv("OPENAI_ASSISTANT_TIMEOUT_SEC
 
 # Off until the academy is ready to email parents. Their details are collected either way.
 AMARIS_PARENT_REPORTS_ENABLED = env_bool("AMARIS_PARENT_REPORTS_ENABLED", False)
+# Gmail stops at about 500 emails a day for the whole website, so schools' uploads may use only a part of them.
+AMARIS_SCHOOL_EMAILS_PER_DAY = int(os.getenv("AMARIS_SCHOOL_EMAILS_PER_DAY", "300"))
 
 CELERY_BEAT_SCHEDULE = {
     **(
@@ -711,6 +715,11 @@ CELERY_BEAT_SCHEDULE = {
     "deliver-changed-zoom-links": {
         "task": "content.tasks.deliver_changed_zoom_links",
         "schedule": 30.0,
+        "options": {"queue": "notifications"},
+    },
+    "deliver-school-emails": {
+        "task": "content.school_account_tasks.deliver_school_emails",
+        "schedule": 60.0,
         "options": {"queue": "notifications"},
     },
     "deliver-student-alerts": {

@@ -10,11 +10,11 @@ export const metadata: Metadata = {
 };
 
 const parts = [
-  { icon: Users, title: "Add learners and teachers", text: "Send one link to your class groups, or paste a list from Excel. Give each teacher the grades they teach." },
+  { icon: Users, title: "Add learners and teachers", text: "Upload an Excel sheet with all your learners and we email each one how to sign in, or send one link to your class groups. Give each teacher the grades they teach." },
   { icon: ChartNoAxesColumn, title: "See how they are doing", text: "Attendance, homework, marks and course progress for each learner, with a list you can download for Excel." },
   { icon: ShieldCheck, title: "Learners stay in control", text: "You see a learner only after they agree, and they can stop at any time. Payments and messages are never shown." },
 ];
-const steps = ["Create your sign-in and choose your school from the official list.", "We telephone the school to check, then email you that the account is open.", "Share your school’s link with your learners and add your teachers."];
+const steps = ["Create your sign-in and choose your school from the official list.", "We telephone the school to check, then email you that the account is open.", "Upload your learners or share your school’s link, and add your teachers."];
 
 export default function SchoolsPage() {
   return <main className="min-h-screen bg-[#f5f7fb]"><Header />

@@ -94,6 +94,21 @@ class SchoolLearner(TimeStampedModel):
     status = models.CharField(max_length=8, choices=Status.choices, default=Status.WAITING, db_index=True)
     agreed_at = models.DateTimeField("agreed", blank=True, null=True, editable=False)
 
+    # From the school's Excel file, for the account the learner opens with the link in our email.
+    first_name = models.CharField(max_length=80, blank=True)
+    last_name = models.CharField(max_length=80, blank=True)
+    curriculum = models.CharField(max_length=16, blank=True)
+    academic_level = models.CharField("grade or level", max_length=100, blank=True)
+    # Kept for this learner until they register. Empty for someone who already has an account.
+    student_number = models.CharField(max_length=20, blank=True, db_index=True, editable=False)
+    invite_wanted_at = models.DateTimeField(blank=True, null=True, editable=False)
+    invited_at = models.DateTimeField("emailed", blank=True, null=True, db_index=True, editable=False)
+    invite_tries = models.PositiveSmallIntegerField(default=0, editable=False)
+    invites_sent = models.PositiveSmallIntegerField(default=0, editable=False)
+    # The link itself is only in the email.
+    invite_hash = models.CharField(max_length=64, blank=True, db_index=True, editable=False)
+    opened_at = models.DateTimeField("account opened", blank=True, null=True, editable=False)
+
     class Meta:
         ordering = ["name", "pk"]
         verbose_name = "learner at a school"

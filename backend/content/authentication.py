@@ -20,6 +20,7 @@ from rest_framework.exceptions import APIException, AuthenticationFailed
 from .models import School, StudentRecord
 from .services.parent_contacts import parent_details_complete, save_registered_parent
 from .services.registration import register_student
+from .services.school_uploads import reserved_number
 from .student_curriculum import pin_scope, valid_scope
 
 GITHUB_OIDC_ISSUER = "https://token.actions.githubusercontent.com"
@@ -341,6 +342,7 @@ class SupabaseStudentAuthentication(BaseAuthentication):
             with transaction.atomic():
                 created = False
                 if student is None:
+                    number = reserved_number(email)
                     student, created = StudentRecord.objects.get_or_create(
                         supabase_user_id=user_id,
                         defaults={
@@ -348,10 +350,11 @@ class SupabaseStudentAuthentication(BaseAuthentication):
                             "first_name": first_name or "Student",
                             "last_name": last_name or "Learner",
                             "school": school,
+                            "student_number": number,
                             **contact,
                         },
                     )
-                if created:
+                if created and not number:  # A school's upload already emailed them their number.
                     register_student(student)
         except (IntegrityError, ValueError) as exc:
             raise AuthenticationFailed("The authenticated account could not be linked to a student profile.") from exc
