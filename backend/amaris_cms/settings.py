@@ -149,6 +149,20 @@ if DATABASES["default"]["ENGINE"] == "django.db.backends.postgresql":
         }
     )
 
+    # Every request runs in its own thread, so it cannot reuse a connection that belongs to a thread,
+    # and a new secure connection costs about 50 ms. The web server (gunicorn.conf.py) therefore keeps
+    # a few open for all requests. The staging database accepts 79 in total, and during a release the
+    # old and the new copies run together: 2 releases x 2 copies x 2 workers x 8 = 64 at most.
+    if env_bool("DATABASE_POOL", False):
+        DATABASES["default"]["CONN_MAX_AGE"] = 0  # The pool decides how long a connection lives.
+        DATABASES["default"]["OPTIONS"]["pool"] = {
+            "min_size": 1,
+            "max_size": int(os.getenv("DATABASE_POOL_SIZE", "8")),
+            "timeout": 10,
+            "max_idle": 300,
+            "max_lifetime": 1800,
+        }
+
 configure_celery_history(DATABASES)
 
 CACHES = {

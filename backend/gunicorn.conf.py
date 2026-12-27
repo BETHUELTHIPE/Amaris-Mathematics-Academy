@@ -12,6 +12,10 @@ if "PROMETHEUS_MULTIPROC_DIR" not in os.environ:
         lambda: os.getpid() == _owner and shutil.rmtree(os.environ["PROMETHEUS_MULTIPROC_DIR"], ignore_errors=True)
     )
 
+# Share database connections between requests. Set before Django is imported, and only for the web
+# server: background jobs start copies of themselves, which must not share one connection.
+os.environ.setdefault("DATABASE_POOL", "true")
+
 
 def env_int(name: str, default: int) -> int:
     return int(os.getenv(name, str(default)))

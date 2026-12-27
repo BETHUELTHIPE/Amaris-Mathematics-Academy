@@ -69,6 +69,15 @@ def _django_redis_cache(location: str, key_prefix: str) -> ResilientRedisCache:
     )
 
 
+class SharedCacheConnectionTests(SimpleTestCase):
+    def test_requests_share_the_connections_of_one_cache_only(self):
+        first, second = (_django_redis_cache("redis://cache.test:6379/1", "shared") for _ in range(2))
+        other = _django_redis_cache("redis://cache.test:6379/2", "shared")
+        self.assertIsNot(first, second)
+        self.assertIs(first._cache, second._cache)
+        self.assertIsNot(first._cache, other._cache)
+
+
 class PostgreSQLIntegrationTests(TestCase):
     def test_django_round_trips_data_through_real_postgresql(self):
         _require_or_skip(

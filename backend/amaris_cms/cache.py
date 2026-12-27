@@ -5,6 +5,7 @@ from collections import OrderedDict
 
 from django.core.cache.backends.base import DEFAULT_TIMEOUT
 from django.core.cache.backends.redis import RedisCache
+from redis import BlockingConnectionPool
 from redis.exceptions import RedisError
 
 logger = logging.getLogger(__name__)
@@ -20,6 +21,30 @@ class ResilientRedisCache(RedisCache):
     _fallback_max_entries = 512
     _redis_retry_after = 0.0
     _redis_retry_seconds = 15.0
+    _clients_lock = threading.Lock()
+    _clients: "dict[str, object]" = {}
+
+    def __init__(self, server, params):
+        options = {
+            "pool_class": BlockingConnectionPool,  # Wait for a free connection instead of failing.
+            "timeout": 1,
+            "health_check_interval": 30,
+            **params.get("OPTIONS", {}),
+        }
+        super().__init__(server, {**params, "OPTIONS": options})
+
+    @property
+    def _cache(self):
+        """The connections to Redis, shared by every request of this process.
+
+        Django makes a new cache object for each request, and each would open its own connection (about
+        40 ms with TLS) and leave it behind. The client itself is safe to share between threads.
+        """
+        key = repr((self._servers, sorted(self._options.items(), key=lambda option: option[0])))
+        with self._clients_lock:
+            if key not in self._clients:
+                self._clients[key] = self._class(self._servers, **self._options)
+            return self._clients[key]
 
     def _warn_once(self, operation: str, message: str) -> None:
         if operation not in self._warned_operations:
