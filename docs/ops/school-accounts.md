@@ -52,7 +52,8 @@ each approved school one tutor for every 40 learners on its list (41 learners ge
 separately.
 
 - Only tutors in the register who work here now can be chosen, and only for a grade that the academy gave them under
-  **Tutor teaching scopes** in the admin. A tutor without a grade there is never chosen.
+  **Tutor teaching scopes** in the admin. Pick the tutor and tick every grade they may teach.
+  A tutor without a grade there is never chosen. To stop a grade, open its entry and untick "Active".
 - Tutors with the fewest places are chosen first. One tutor may serve several schools and grades.
 - A tutor who leaves is replaced at the next run. When learners leave, extra tutors are taken away.
 - The managers of the school get one email with the whole list, and at most one a day when it changes. The list is also

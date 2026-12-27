@@ -226,9 +226,7 @@ class LibraryTests(TestCase):
         route = reverse("admin:content_tutorteachingscope_add")
         self.client.force_login(self.root)
         self.assertEqual(self.client.get(route, secure=True).status_code, 200)
-        result = self.client.post(
-            route, {"tutor": self.other.pk, "curriculum": "ieb", "level": "Grade 10", "active": "on"}, secure=True
-        )
+        result = self.client.post(route, {"tutor": self.other.pk, "grades": ["ieb:Grade 10"]}, secure=True)
         self.assertEqual(result.status_code, 302)
         scope = TutorTeachingScope.objects.get(tutor=self.other, curriculum="ieb")
         self.assertTrue(scope.active)
