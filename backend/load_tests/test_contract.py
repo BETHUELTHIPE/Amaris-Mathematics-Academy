@@ -1,4 +1,6 @@
+import base64
 import io
+import json
 import os
 import unittest
 from pathlib import Path
@@ -17,6 +19,44 @@ from load_tests.config import (
     missing_full_journey_configuration,
     validate_target,
 )
+from load_tests.student_sessions import MAX_COOKIE_SIZE, StudentSessions, cookie_header
+
+
+class StudentSessionTests(unittest.TestCase):
+    ADDRESS = "https://project.example.test"
+
+    @staticmethod
+    def read_back(header):
+        value = "".join(part.split("=", 1)[1] for part in header.split("; ")).removeprefix("base64-")
+        return json.loads(base64.urlsafe_b64decode(value + "=" * (-len(value) % 4)))
+
+    def test_cookie_is_named_after_the_project_and_split_like_the_website_does(self):
+        small, large = {"access_token": "a"}, {"access_token": "a" * MAX_COOKIE_SIZE}
+        self.assertTrue(cookie_header(self.ADDRESS, small).startswith("sb-project-auth-token=base64-"))
+        self.assertEqual(self.read_back(cookie_header(self.ADDRESS, small)), small)
+        header = cookie_header(self.ADDRESS, large)
+        self.assertEqual(
+            [part.split("=", 1)[0] for part in header.split("; ")],
+            ["sb-project-auth-token.0", "sb-project-auth-token.1"],
+        )
+        self.assertEqual(self.read_back(header), large)
+
+    def test_only_the_sign_ins_opened_here_are_ended_even_when_one_fails(self):
+        sessions = StudentSessions(self.ADDRESS, "key", "student@example.test", "password")
+        replies = [io.BytesIO(b'{"access_token":"one"}'), io.BytesIO(b'{"access_token":"two"}')]
+        with patch("load_tests.student_sessions.urlopen", side_effect=replies):
+            sessions.open(2)
+        with patch("load_tests.student_sessions.urlopen", side_effect=[OSError(), io.BytesIO(b"")]) as send:
+            sessions.close()
+        self.assertEqual(
+            [call.args[0].full_url for call in send.call_args_list],
+            [f"{self.ADDRESS}/auth/v1/logout?scope=local"] * 2,
+        )
+
+    def test_missing_credentials_or_an_open_connection_are_refused(self):
+        for address, email in ((self.ADDRESS, ""), ("http://project.example.test", "student@example.test")):
+            with self.subTest(address=address, email=email), self.assertRaises(ValueError):
+                StudentSessions(address, "key", email, "password")
 
 
 class DistanceAllowanceTests(unittest.TestCase):

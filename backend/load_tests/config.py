@@ -76,6 +76,7 @@ THRESHOLDS: dict[str, Thresholds] = {
     "smoke": Thresholds(0.009, 750, 1500, 500, 1000, 750, 1000),
     "small": Thresholds(0.009, 750, 1500, 500, 1000, 750, 1000),
     "limit": Thresholds(0.05, 10000, 20000, 10000, 20000, 10000, 10000),
+    "signed_in": Thresholds(0.05, 10000, 20000, 10000, 20000, 10000, 10000),
     "normal": Thresholds(0.009, 750, 1500, 500, 1000, 750, 1000),
     "elevated": Thresholds(0.019, 1000, 2000, 500, 1000, 750, 1000),
     "peak": Thresholds(0.019, 1000, 2000, 500, 1000, 750, 1000),
@@ -123,12 +124,17 @@ TRAFFIC_STAGES: dict[str, tuple[tuple[int, int, int], ...]] = {
         (270, 1200, 50),
         (315, 1600, 50),
     ),
+    # The same climb over a student's own pages, which are built afresh for every request.
+    "signed_in": ((45, 25, 5), (90, 50, 10), (135, 100, 20), (180, 200, 20), (225, 400, 30), (270, 600, 30)),
     "normal": ((300, 2500, 50), (600, 5000, 100), (1200, 5000, 100), (1320, 0, 100)),
     "elevated": ((300, 5000, 100), (600, 7500, 150), (1200, 10000, 200), (1320, 0, 200)),
     "peak": ((300, 10000, 200), (600, 15000, 300), (1200, 25000, 500), (1320, 0, 500)),
     "spike": ((60, 2500, 100), (180, 25000, 1000), (480, 25000, 500), (600, 5000, 500), (720, 0, 500)),
     "degraded": ((15, 10, 5), (90, 10, 2), (105, 0, 5)),
 }
+
+# These stop by themselves at the first step that visitors would notice.
+CLIMBING_PROFILES = {"limit", "signed_in"}
 
 PUBLIC_REQUESTS = {
     "01 Homepage",

@@ -7,7 +7,7 @@ on:
         description: Staging traffic profile
         required: true
         type: choice
-        options: [smoke, small, limit, normal, elevated, peak, spike]
+        options: [smoke, small, limit, signed_in, normal, elevated, peak, spike]
         default: small
       full_journey:
         description: Include protected and write operations using staging fixtures
@@ -27,10 +27,10 @@ concurrency:
 jobs:
   staging-load-test:
     name: Staging load test
-    # Scheduled smoke runs and the small and limit profiles stay on GitHub-hosted capacity. Larger
+    # Scheduled smoke runs and the small, limit and signed_in profiles stay on GitHub-hosted capacity. Larger
     # profiles use the dedicated generator so CI runner limits cannot masquerade
     # as application capacity.
-    runs-on: ${{ (github.event_name == 'schedule' || contains(fromJSON('["smoke", "small", "limit"]'), inputs.profile)) && 'ubuntu-latest' || 'capacity-load-generator' }}
+    runs-on: ${{ (github.event_name == 'schedule' || contains(fromJSON('["smoke", "small", "limit", "signed_in"]'), inputs.profile)) && 'ubuntu-latest' || 'capacity-load-generator' }}
     timeout-minutes: 90
     environment: staging
     env:
@@ -45,6 +45,11 @@ jobs:
       LOADTEST_COOKIE_HEADER: ${{ secrets.LOADTEST_COOKIE_HEADER }}
       LOADTEST_SESSION_COOKIE_NAME: ${{ secrets.LOADTEST_SESSION_COOKIE_NAME }}
       LOADTEST_SESSION_COOKIE_VALUE: ${{ secrets.LOADTEST_SESSION_COOKIE_VALUE }}
+      # The signed_in profile opens the pages of the staging test account and changes nothing.
+      LOADTEST_AUTH_URL: https://atyhhjwwxgzeurnwayay.supabase.co
+      LOADTEST_AUTH_PUBLISHABLE_KEY: ${{ inputs.profile == 'signed_in' && secrets.STAGING_SUPABASE_PUBLISHABLE_KEY || '' }}
+      LOADTEST_STUDENT_EMAIL: ${{ inputs.profile == 'signed_in' && secrets.STAGING_TEST_TUTOR_EMAIL || '' }}
+      LOADTEST_STUDENT_PASSWORD: ${{ inputs.profile == 'signed_in' && secrets.STAGING_TEST_TUTOR_PASSWORD || '' }}
       LOADTEST_LOGIN_EMAIL: ${{ secrets.LOADTEST_LOGIN_EMAIL }}
       LOADTEST_LOGIN_PASSWORD: ${{ secrets.LOADTEST_LOGIN_PASSWORD }}
       LOADTEST_REGISTRATION_PASSWORD: ${{ secrets.LOADTEST_REGISTRATION_PASSWORD }}
