@@ -13,6 +13,7 @@ test("grouping preserves every managed destination exactly once and features mat
   assert.deepEqual(groups.map(group => group.label), ["Learn", "Resources", "Academy"]);
   assert.ok(groups[0].links.some(link => link.url === "/book-online-live-class"));
   assert.ok(groups[0].links.some(link => link.url === "/ai-software-developer"));
+  assert.equal(groups[0].links.at(-1).label, "Amaris for schools");
   assert.ok(groups[2].links.some(link => link.url === "/tutor/login"));
 });
 
@@ -22,9 +23,9 @@ test("custom CMS links retain labels and new-tab behaviour without being lost", 
   assert.deepEqual(result.find(link => link.url === custom.url), { ...custom, description: "Explore more from Amaris" });
 });
 
-test("a managed tutor portal is not duplicated", () => {
-  const managedPortal = { url: "/tutor/login", label: "Tutor workspace", open_in_new_tab: false };
-  const result = groupNavigation([...links, managedPortal]).groups.flatMap(group => group.links);
-  assert.equal(result.filter(link => link.url === managedPortal.url).length, 1);
-  assert.equal(result.find(link => link.url === managedPortal.url).label, managedPortal.label);
+test("a built-in link that the admin manages is not duplicated", () => {
+  for (const managed of [{ url: "/tutor/login", label: "Tutor workspace", open_in_new_tab: false }, { url: "/schools", label: "Schools", open_in_new_tab: false }]) {
+    const result = groupNavigation([...links, managed]).groups.flatMap(group => group.links);
+    assert.deepEqual(result.filter(link => link.url === managed.url).map(link => link.label), [managed.label]);
+  }
 });
