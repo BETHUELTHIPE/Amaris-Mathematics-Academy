@@ -55,7 +55,6 @@ from .models import (
     SiteSettings,
     Testimonial,
     TutorAvailabilitySlot,
-    TutorTeachingScope,
     VideoAsset,
     VideoRequest,
     VideoRequestDocument,
@@ -1379,34 +1378,11 @@ class TutorZoomPresenceAdmin(admin.ModelAdmin):
         return False
 
 
-@admin.register(TutorTeachingScope)
-class TutorTeachingScopeAdmin(admin.ModelAdmin):
-    list_display = ("tutor", "curriculum", "level", "active", "updated_at")
-    list_filter = ("curriculum", "active")
-    list_select_related = ("tutor",)
-    autocomplete_fields = ("tutor",)
-    search_fields = ("tutor__email", "tutor__username", "level")
-
-    def has_module_permission(self, request):
-        return request.user.is_superuser
-
-    def has_view_permission(self, request, obj=None):
-        return request.user.is_superuser
-
-    def has_add_permission(self, request):
-        return request.user.is_superuser
-
-    def has_change_permission(self, request, obj=None):
-        return request.user.is_superuser
-
-    def has_delete_permission(self, request, obj=None):
-        return False  # Deactivate to retain when the assignment was last updated.
-
-
 from . import (  # noqa: E402
     math_activity_review_admin,  # noqa: F401
     math_correction_notification_admin,  # noqa: F401
     parent_report_admin,  # noqa: F401
     register_admin,  # noqa: F401
     school_account_admin,  # noqa: F401
+    tutor_scope_admin,  # noqa: F401
 )
