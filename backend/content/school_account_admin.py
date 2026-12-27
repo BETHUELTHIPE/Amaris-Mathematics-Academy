@@ -19,7 +19,7 @@ class SchoolStaffInline(admin.TabularInline):
 
 @admin.register(SchoolAccount)
 class SchoolAccountAdmin(admin.ModelAdmin):
-    list_display = ("school", "province", "status", "applicant_name", "phone", "asked", "learners", "sharing", "people")
+    list_display = ("school", "status", "applicant_name", "phone", "asked", "learners", "sharing", "people")
     list_filter = ("status", "school__province", "created_at")
     search_fields = ("school__search_text", "school__code", "applicant_name", "applicant_email", "phone")
     list_select_related = ("school",)
