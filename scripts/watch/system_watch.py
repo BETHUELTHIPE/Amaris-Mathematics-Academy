@@ -20,6 +20,7 @@ REGION = "eu-north-1"
 STAGING = "https://16.171.164.5"
 LIVE = "https://amaris-mathematics-academy.bethuelthipe.chatgpt.site"
 WEBSITE_LOGS = "/ecs/amaris-staging/monitored-apps-v1"
+JOB_LOGS = "/amaris/mathematics-academy/staging"
 BACKUPS = {"staging": ("staging", "staging-rds"), "production": ("production",)}
 PUBLIC_PORTS = {80, 443}
 # Sign-in and permission changes that deserve a look. Names only; who did it is in the report.
@@ -69,6 +70,12 @@ def tidy(line):
     line = re.sub(r"[\w.+-]+@[\w-]+\.[\w.]+", "<email>", line)
     line = re.sub(r"[A-Za-z0-9_\-]{32,}", "<long>", line)
     return re.sub(r"\d{5,}", "<number>", line)[:300]
+
+
+def failed_job(line):
+    """Name and error of a background job that stopped with an error, from Celery's log line."""
+    found = re.search(r"Task ([\w.]+)\[[^\]]*\] raised unexpected: (.*)", line)
+    return f"{found[1]}: {tidy(found[2])[:160]}" if found else tidy(line)
 
 
 class Watch:
@@ -254,6 +261,27 @@ class Watch:
         for line, count in sorted(seen.items(), key=lambda x: -x[1])[:15]:
             self.add("NOTE", "website log", f"{count}x {line}")
 
+    def background_jobs(self):
+        start = int((self.now - datetime.timedelta(hours=6)).timestamp() * 1000)
+        pages = (
+            self.aws("logs")
+            .get_paginator("filter_log_events")
+            .paginate(
+                logGroupName=JOB_LOGS,
+                startTime=start,
+                filterPattern='"raised unexpected"',
+                PaginationConfig={"MaxItems": 500},
+            )
+        )
+        seen = {}
+        for page in pages:
+            for event in page["events"]:
+                job = failed_job(event["message"])
+                seen[job] = seen.get(job, 0) + 1
+        self.add("WARNING" if seen else "OK", "background jobs", f"{sum(seen.values())} failed in 6 hours")
+        for job, count in sorted(seen.items(), key=lambda x: -x[1])[:15]:
+            self.add("NOTE", "background jobs", f"{count}x {job}")
+
     def website_traffic(self):
         """The load balancers count requests by the kind of answer they got."""
         cloudwatch = self.aws("cloudwatch")
@@ -396,6 +424,7 @@ def main():
         w.backups,
         w.file_copies,
         w.website_errors,
+        w.background_jobs,
         w.website_traffic,
         w.admin_sign_ins,
         w.files_open_to_public,

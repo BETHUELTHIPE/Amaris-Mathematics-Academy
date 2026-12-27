@@ -30,6 +30,12 @@ class SystemWatchTests(unittest.TestCase):
         line = system_watch.tidy("crash for thandi@example.com 27821234567 token " + "a" * 40)
         self.assertEqual(line, "crash for <email> <number> token <long>")
 
+    def test_the_same_failing_job_is_counted_as_one(self):
+        line = '{"log":"[2026-12-27 19:13:03: ERROR/ForkPoolWorker-1] Task content.tasks.x[%s] raised unexpected: %s"}'
+        first, second = (system_watch.failed_job(line % (i, "OSError('no')")) for i in ("ab-1", "cd-2"))
+        self.assertEqual(first, second)
+        self.assertTrue(first.startswith("content.tasks.x: OSError('no')"))
+
     def test_a_failed_look_is_reported_and_the_others_still_run(self):
         def broken():
             raise RuntimeError("no access")

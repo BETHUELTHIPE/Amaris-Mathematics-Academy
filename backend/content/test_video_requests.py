@@ -508,6 +508,29 @@ class VideoRequestWorkflowTests(TestCase):
         self.assertFalse(VideoRequestDocument.objects.filter(request=request).exists())
         self.assertFalse(Path(self.storage_directory.name, stored_path).exists())
 
+    def test_a_request_whose_files_cannot_be_removed_does_not_hold_up_the_others(self):
+        document = SimpleUploadedFile("paper.pdf", b"%PDF-1.4\nsynthetic\n%%EOF", content_type="application/pdf")
+        # One on each side of the stuck request, so the result does not depend on the order.
+        before, stuck, after = (
+            VideoRequest.objects.get(reference=self.create_checkout(key=key, documents=files).request_reference)
+            for key, files in (
+                ("video-expire-before-001", []),
+                ("video-expire-stuck-001", [document]),
+                ("video-expire-after-001", []),
+            )
+        )
+        VideoRequest.objects.update(payment_expires_at=timezone.now() - timedelta(seconds=1))
+
+        with patch("django.core.files.storage.FileSystemStorage.delete", side_effect=OSError("Storage unavailable")):
+            with self.assertRaises(OSError):
+                expire_unpaid_video_requests.run()
+
+        for request in (before, stuck, after):
+            request.refresh_from_db()
+        self.assertEqual(stuck.status, VideoRequest.Status.PENDING_PAYMENT)
+        self.assertTrue(stuck.documents.exists())
+        self.assertEqual({before.status, after.status}, {VideoRequest.Status.CANCELLED})
+
     def test_cleanup_rechecks_payment_before_deleting_private_documents(self):
         document = SimpleUploadedFile("paper.pdf", b"%PDF-1.4\nsynthetic\n%%EOF", content_type="application/pdf")
         request = VideoRequest.objects.get(

@@ -37,6 +37,8 @@ RESERVE = {"backend": 1024, "frontend": 768}
 # The image's own command. It starts a page worker again when one stops, which Nitro's starter does not.
 COMMANDS = {"frontend": ["node", "cluster.mjs"]}
 BACKUP_HOURS = 30
+# The jobs remove uploads that the website took in, so the worker uses the website's storage settings.
+WORKER_COPIES = ("ACADEMY_MEDIA_BUCKET", "ACADEMY_MEDIA_REGION")
 
 
 class Refused(Exception):
@@ -114,6 +116,18 @@ def next_version(definition, fields, digests, private_settings=()):
             kept = [secret for secret in box.get("secrets", []) if secret["name"] not in ours]
             box["secrets"] = kept + [{"name": name, "valueFrom": parameter} for name, parameter in ours.items()]
     return new
+
+
+def share_settings(website, jobs):
+    """Give the job worker the website's current value of each setting in WORKER_COPIES."""
+    (backend,) = [c for c in website["containerDefinitions"] if c["name"] == "backend"]
+    ours = [setting for setting in backend.get("environment", []) if setting["name"] in WORKER_COPIES]
+    names = {setting["name"] for setting in ours}
+    boxes = [dict(c) for c in jobs["containerDefinitions"]]
+    for box in boxes:
+        if box["name"] == "celery-worker" and ours:
+            box["environment"] = [s for s in box.get("environment", []) if s["name"] not in names] + ours
+    return {**jobs, "containerDefinitions": boxes}
 
 
 class Release:
@@ -440,7 +454,7 @@ class Release:
         for part, digest in digests.items():
             self.keep_image(digest, f"web-{part}")
         self.release_website(website, definition, digests, migrate)
-        self.release_jobs(jobs, background, digests["backend"])
+        self.release_jobs(jobs, share_settings(definition, background), digests["backend"])
         self.spread()
         say("RELEASED")
 

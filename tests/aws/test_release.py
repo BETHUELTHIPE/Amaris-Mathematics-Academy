@@ -266,6 +266,19 @@ class ReleaseTest(unittest.TestCase):
         self.assertNotIn("secrets", frontend)
         self.assertTrue(all("secrets" not in c for c in self.cloud.definitions["jobs:2"]["containerDefinitions"]))
 
+    def test_the_job_worker_gets_the_websites_upload_storage(self):
+        bucket = {"name": "ACADEMY_MEDIA_BUCKET", "value": "new"}
+        self.cloud.definitions["web:1"]["containerDefinitions"][0]["environment"] = [
+            bucket,
+            {"name": "WEBSITE_ONLY", "value": "x"},
+        ]
+        worker = self.cloud.definitions["jobs:1"]["containerDefinitions"][0]
+        worker["environment"] = [{"name": "A", "value": "a"}, {"name": "ACADEMY_MEDIA_BUCKET", "value": "old"}]
+        self.go()
+        worker, beat = self.cloud.definitions["jobs:2"]["containerDefinitions"]
+        self.assertEqual(worker["environment"], [{"name": "A", "value": "a"}, bucket])
+        self.assertNotIn("environment", beat)
+
     def test_page_workers_that_stop_are_started_again(self):
         self.go()
         backend, frontend = self.cloud.definitions["web:2"]["containerDefinitions"]
