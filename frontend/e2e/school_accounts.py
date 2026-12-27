@@ -348,9 +348,8 @@ def journey(browser, django, mailbox):
     print("SCHOOL_ACCOUNTS_PASSED", flush=True)
 
 
-def main():
-    add_people()
-    auth = ThreadingHTTPServer(("127.0.0.1", fixture.AUTH_PORT), SignInServer)
+def main(journey=journey, server=SignInServer, **settings):
+    auth = ThreadingHTTPServer(("127.0.0.1", fixture.AUTH_PORT), server)
     Thread(target=auth.serve_forever, daemon=True).start()
     with tempfile.TemporaryDirectory() as temp:
         # Do not inherit any real AWS, database, mail, or provider credentials.
@@ -358,7 +357,7 @@ def main():
         env.update(DJANGO_DEBUG="1", DATABASE_URL=f"sqlite:///{temp}/db.sqlite3", PYTHONPATH=temp,
                    DJANGO_SETTINGS_MODULE="school_test_settings", SUPABASE_URL=AUTH, SUPABASE_PUBLISHABLE_KEY=KEY,
                    SUPABASE_SECRET_KEY=SECRET, PUBLIC_SITE_URL=ORIGIN,
-                   SITE_URL=ORIGIN, CMS_API_URL=API + "/api/v1", HOST="127.0.0.1", PORT="3011")
+                   SITE_URL=ORIGIN, CMS_API_URL=API + "/api/v1", HOST="127.0.0.1", PORT="3011", **settings)
         Path(temp, "school_test_settings.py").write_text(
             "from amaris_cms.settings import *\n"
             "CACHES = {alias: {'BACKEND': 'django.core.cache.backends.locmem.LocMemCache', "
@@ -395,4 +394,5 @@ def main():
 
 
 if __name__ == "__main__":
+    add_people()
     main()

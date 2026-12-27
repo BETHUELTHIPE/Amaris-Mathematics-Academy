@@ -21,6 +21,7 @@ export const config = {
     "/api/video-requests/:path*",
     "/login",
     "/register",
+    "/teachers/register",
     "/forgot-password",
     "/reset-password/:path*",
     "/verify-email",

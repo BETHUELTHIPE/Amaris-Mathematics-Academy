@@ -18,6 +18,7 @@ export const publicPages = [
   "/request-a-video",
   "/schools",
   "/support-our-project",
+  "/teachers",
   "/terms",
   "/tutor/apply",
   "/working-policy",

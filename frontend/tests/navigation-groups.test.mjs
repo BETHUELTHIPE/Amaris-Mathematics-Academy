@@ -15,6 +15,7 @@ test("grouping preserves every managed destination exactly once and features mat
   assert.ok(groups[0].links.some(link => link.url === "/ai-software-developer"));
   assert.equal(groups[0].links.at(-1).label, "Amaris for schools");
   assert.ok(groups[2].links.some(link => link.url === "/tutor/login"));
+  assert.ok(groups[2].links.some(link => link.url === "/teachers" && link.label === "Training for teachers"));
 });
 
 test("custom CMS links retain labels and new-tab behaviour without being lost", () => {

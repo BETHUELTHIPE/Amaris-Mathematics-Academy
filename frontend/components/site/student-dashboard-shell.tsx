@@ -4,6 +4,7 @@ import Link from "next/link";
 import { signOutAction } from "@/app/auth/actions";
 import { academyBrand } from "@/lib/brand";
 import { getManagedBrand } from "@/lib/cms";
+import { isSchoolTeacher } from "@/lib/student-api";
 import { DashboardNavigation, type DashboardSection } from "@/components/site/dashboard-navigation";
 import { CurveBackdrop } from "@/components/site/hero-curve";
 import styles from "./student-dashboard.module.css";
@@ -16,6 +17,10 @@ function WorkspaceLogo({ src }: { src: string }) {
 async function ManagedWorkspaceLogo() {
   const brand = await getManagedBrand();
   return <WorkspaceLogo src={brand.logoPath} />;
+}
+
+async function WorkspaceName() {
+  return await isSchoolTeacher() ? "Teacher workspace" : "Student workspace";
 }
 
 function WorkspaceHeader() {
@@ -74,7 +79,7 @@ export function StudentDashboardShell({
         <div className={`${styles.bannerAccent} [mask-image:linear-gradient(to_right,transparent_45%,#000_80%)]`} data-dashboard-decor aria-hidden="true"><CurveBackdrop only="wide" /></div>
         <div className="mx-auto flex max-w-7xl min-w-0 flex-col justify-between gap-4 px-4 py-6 sm:px-6 sm:py-9 md:flex-row md:items-center lg:px-8">
           <div className="min-w-0 flex-1">
-            <p className="text-sm font-bold text-[#ffda8b]">Student workspace</p>
+            <p className="text-sm font-bold text-[#ffda8b]"><Suspense fallback={"\u00a0"}><WorkspaceName /></Suspense></p>
             <h1 id="student-dashboard-title" className="mt-2 text-3xl font-semibold leading-tight tracking-[-.04em] [overflow-wrap:anywhere] sm:text-4xl lg:text-5xl">{title}</h1>
             <p className={`${styles.bannerDescription} mt-2 max-w-2xl text-sm leading-6 [overflow-wrap:anywhere] sm:text-base`}>{description}</p>
             {headerDetails}

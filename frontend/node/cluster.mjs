@@ -14,7 +14,12 @@ if (cluster.isPrimary) {
   let stopping = false;
   const start = (id) => {
     if (stopping) return;
-    cluster.fork({ WORKER_ID: id }).once("exit", (code, signal) => {
+    const worker = cluster.fork({ WORKER_ID: id });
+    // While the website stops, a worker may be gone before it is told to disconnect. That is not a fault.
+    worker.on("error", (error) => {
+      if (!stopping) throw error;
+    });
+    worker.once("exit", (code, signal) => {
       if (stopping) return;
       console.error(`Website worker ${id} stopped (${signal ?? code}), starting it again`);
       setTimeout(start, RESTART_AFTER_MS, id);

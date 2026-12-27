@@ -2,9 +2,9 @@ import type { StudentIdentity } from "@/lib/auth";
 
 type Contact = Pick<StudentIdentity, "fullName" | "email" | "mobile">;
 
-export function StudentContactDetails({ student, number, columns = false }: { student: Contact; number: string | null; columns?: boolean }) {
+export function StudentContactDetails({ student, number, teacher = false, columns = false }: { student: Contact; number: string | null; teacher?: boolean; columns?: boolean }) {
   const details = [
-    ["Student number", number ?? "Not available right now"],
+    [teacher ? "Teacher number" : "Student number", number ?? "Not available right now"],
     ["Full name", student.fullName],
     ["Email address", student.email],
     ["Cell phone number", student.mobile],
