@@ -5,7 +5,7 @@ import { signOutAction } from "@/app/auth/actions";
 import { academyBrand } from "@/lib/brand";
 import type { OpenSchool } from "@/lib/school-api";
 
-type Section = "learners" | "people";
+type Section = "learners" | "tutors" | "people";
 
 /** The pages of a school account. Without a school, it is the page that asks for one. */
 export function SchoolWorkspace({ school, active, title, description, saved, error, children }: {
@@ -13,6 +13,7 @@ export function SchoolWorkspace({ school, active, title, description, saved, err
 }) {
   const links: { key: Section; label: string; href: string }[] = [
     { key: "learners", label: "Learners", href: "/school" },
+    { key: "tutors", label: "Tutors", href: "/school/tutors" },
     ...(school?.role === "manager" ? [{ key: "people" as const, label: "Teachers", href: "/school/people" }] : []),
   ];
   return <main className="flex min-h-screen min-w-0 flex-col bg-[#f5f7fb] text-[#0b2347]">

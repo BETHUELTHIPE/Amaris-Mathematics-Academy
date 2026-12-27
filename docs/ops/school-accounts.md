@@ -45,8 +45,24 @@ leave out the last details. One fault saves nothing, and each fault is named wit
 | `SUPABASE_SECRET_KEY` | Website backend only | Makes sign-ins. Without it the upload is hidden. Never give it to the frontend. |
 | `AMARIS_SCHOOL_EMAILS_PER_DAY` | Jobs | 300 unless set. Gmail allows about 500 a day for the whole website. |
 
+## Tutors for each school
+
+Code: `backend/content/services/school_tutors.py`. Every five minutes the job `assign_school_tutors` gives each grade of
+each approved school one tutor for every 40 learners on its list (41 learners get two). CAPS, IEB and NC(V) count
+separately.
+
+- Only tutors in the register who work here now can be chosen, and only for a grade that the academy gave them under
+  **Tutor teaching scopes** in the admin. A tutor without a grade there is never chosen.
+- Tutors with the fewest places are chosen first. One tutor may serve several schools and grades.
+- A tutor who leaves is replaced at the next run. When learners leave, extra tutors are taken away.
+- The managers of the school get one email with the whole list, and at most one a day when it changes. The list is also
+  at `/school/tutors`. Schools see a tutor's name and number, never an email address or cell number.
+- **School accounts** in the admin shows how many tutors each grade has and how many it needs.
+- The number 40 is **Learners for each tutor of a school** under **Site settings**.
+
 ## Release
 
-Migration `0071` only adds tables, and `0072` only adds columns to one of them. The website and the jobs both need the
+Migration `0071` only adds tables, `0072` only adds columns to one of them, and
+`0073` adds the tutors of schools and one site setting. The website and the jobs both need the
 new image.
 `frontend/e2e/school_accounts.py` tests the whole journey in a browser with made-up people.
