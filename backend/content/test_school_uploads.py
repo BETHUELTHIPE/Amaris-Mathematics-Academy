@@ -113,11 +113,23 @@ class ReadingTests(SimpleTestCase):
         self.assertEqual((row["name"], row["academic_level"]), ("Zoë Müller", "Grade 9"))
 
     def test_our_own_sheet_can_be_filled_in_and_read(self):
-        made = school_uploads.template()
-        made["Learners"].append(LERATO)
+        made = school_uploads.template("Hill High")
+        sheet = made["Learners"]
+        self.assertEqual([cell.value for cell in sheet[1]], ["School", *HEADINGS])
+        self.assertEqual({row[0] for row in sheet.iter_rows(min_row=2, values_only=True)}, {"Hill High"})
+        self.assertEqual(
+            {str(rule.sqref)[0]: "CAPS" in rule.formula1 for rule in sheet.data_validations.dataValidation},
+            {"E": True, "F": False},
+        )
+        for at, value in enumerate(LERATO, 2):
+            sheet.cell(2, at, value)
         file = io.BytesIO()
         made.save(file)
-        self.assertEqual(len(school_uploads.read_learners("a.xlsx", file.getvalue())), 1)
+        # Rows with only the school's name are not learners, and the same learner is read without that column.
+        self.assertEqual(
+            school_uploads.read_learners("a.xlsx", file.getvalue()),
+            school_uploads.read_learners("a.xlsx", book(Learners=[HEADINGS, LERATO])),
+        )
 
 
 @override_settings(SUPABASE_URL="https://auth.example.test", SUPABASE_SECRET_KEY="synthetic")
@@ -211,7 +223,9 @@ class UploadTests(SchoolCase):
             self.assertFalse(self.ask("head", "get", "school-account").data["uploads"])
             self.assertEqual(self.upload(LERATO).status_code, 409)
         sheet = self.ask("head", "get", "school-upload-template")
-        self.assertEqual(load_workbook(io.BytesIO(sheet.content)).sheetnames, ["Learners", "How to fill in"])
+        book = load_workbook(io.BytesIO(sheet.content))
+        self.assertEqual(book.sheetnames, ["Learners", "How to fill in"])
+        self.assertEqual(book["Learners"]["A2"].value, self.account.school.name)
 
     def test_the_day_has_a_limit_and_a_closed_school_sends_nothing(self):
         self.upload(LERATO, SIPHO)

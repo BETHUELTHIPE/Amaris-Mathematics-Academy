@@ -28,7 +28,8 @@ and the learner is told to ask a parent first.
 
 Code: `backend/content/services/school_uploads.py`. A manager uploads one `.xlsx` or `.csv` file of up to 2,000 learners:
 first name, surname, email, curriculum (CAPS, IEB or NCV), grade or level, and class. A sheet named "Grade 10 CAPS" may
-leave out the last details. One fault saves nothing, and each fault is named with its row.
+leave out the last details. The sheet we give out has the school's
+name in its first column. That column is never read: learners join the school that uploads the file. One fault saves nothing, and each fault is named with its row.
 
 - Each learner gets a student number at once. It becomes their number when they register. The number skips ahead if they
   never do, and no other student gets it.
