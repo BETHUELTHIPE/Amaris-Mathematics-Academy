@@ -49,7 +49,8 @@ name in its first column. That column is never read: learners join the school th
 ## Tutors for each school
 
 Code: `backend/content/services/school_tutors.py`. Every five minutes the job `assign_school_tutors` gives each grade of
-each approved school one tutor for every 40 learners on its list (41 learners get two). CAPS, IEB and NC(V) count
+each approved school one tutor for every 40 learners on its list (41 learners get two). A learner who agreed counts in
+their own grade, or in the school's when their own is not a school grade, such as University. CAPS, IEB and NC(V) count
 separately.
 
 - Only tutors in the register who work here now can be chosen, and only for a grade that the academy gave them under
