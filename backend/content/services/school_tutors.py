@@ -15,7 +15,7 @@ from django.utils import timezone
 
 from content.models import SiteSettings, TutorRecord, TutorTeachingScope
 from content.school_account_models import SchoolAccount, SchoolLearner, SchoolStaff, SchoolTutor
-from content.student_curriculum import CURRICULUM_CHOICES, LEVELS, valid_scope
+from content.student_curriculum import CURRICULUM_CHOICES, LEVELS
 
 from .registration import approved_tutors
 from .school_accounts import _email
@@ -45,19 +45,25 @@ def grade_label(grade: Grade) -> str:
 
 
 def grades_of(accounts) -> dict[int, Counter[Grade]]:
-    """Learners in each grade of each school: in their own grade once they agreed, and until then in the school's."""
+    """Learners in each grade of each school: in their own grade once they agreed, and until then in the school's.
+
+    The school's grade also counts when their own is not a school grade, such as University.
+    """
     found: dict[int, Counter[Grade]] = defaultdict(Counter)
-    learners = SchoolLearner.objects.filter(account__in=accounts).order_by()
-    agreed = Q(status=SchoolLearner.Status.AGREED, student__is_active=True)
-    for rows in (
-        learners.filter(agreed).values_list("account", "student__curriculum", "student__academic_level", Count("pk")),
-        learners.exclude(status=SchoolLearner.Status.AGREED).values_list(
-            "account", "curriculum", "academic_level", Count("pk")
-        ),
-    ):
-        for account, curriculum, level, number in rows:
-            if curriculum in ("caps", "ieb", "ncv") and valid_scope(curriculum, level):
-                found[account][curriculum, level] += number
+    agreed = Q(status=SchoolLearner.Status.AGREED)
+    rows = (
+        SchoolLearner.objects.filter(~agreed | Q(student__is_active=True), account__in=accounts)
+        .order_by()
+        .values_list(
+            "account", "status", "student__curriculum", "student__academic_level", "curriculum", "academic_level"
+        )
+        .annotate(Count("pk"))
+    )
+    for account, status, own_curriculum, own_level, curriculum, level, number in rows:
+        own = (own_curriculum, own_level)
+        grade = own if status == SchoolLearner.Status.AGREED and own in SCHOOL_GRADES else (curriculum, level)
+        if grade in SCHOOL_GRADES:
+            found[account][grade] += number
     return found
 
 

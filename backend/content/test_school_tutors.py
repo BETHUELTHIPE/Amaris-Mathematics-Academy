@@ -120,6 +120,15 @@ class SchoolTutorTests(SchoolCase):
         assign_school_tutors()
         self.assertEqual(self.names(), [("Grade 12", "Ann")])
 
+    def test_a_learner_whose_own_account_has_no_school_grade_counts_in_the_grade_of_the_school(self):
+        self.tutor("ann", ("caps", "Grade 12"))
+        student = self.share("lerato", self.account, curriculum="university", academic_level="University")
+        assign_school_tutors()
+        self.assertEqual(self.names(), [])  # They joined with the school's link, so nobody gave a grade.
+        SchoolLearner.objects.filter(student=student).update(curriculum="caps", academic_level="Grade 12")
+        assign_school_tutors()
+        self.assertEqual(self.names(), [("Grade 12", "Ann")])
+
     def test_managers_teachers_and_staff_see_the_tutors(self):
         self.tutor("ann", GRADE_10)
         self.pupil("a")
