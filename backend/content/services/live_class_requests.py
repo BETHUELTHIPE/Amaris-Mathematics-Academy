@@ -197,7 +197,7 @@ def request_live_class(
         raise RequestError(AGREEMENT_NEEDED)
     if starts_at < now + MIN_NOTICE:
         raise RequestError("Choose a time at least 1 hour from now, so the tutor can answer.")
-    if starts_at > now + MAX_AHEAD:
+    if timezone.localdate(starts_at) > timezone.localdate(now + MAX_AHEAD):  # All of the last day is offered.
         raise RequestError("Choose a time within the next 12 months.")
     waiting = LiveClassBooking.objects.filter(
         student=student, status=LiveClassBooking.Status.REQUESTED, hold_expires_at__gt=now

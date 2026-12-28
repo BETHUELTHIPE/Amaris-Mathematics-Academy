@@ -308,6 +308,11 @@ class LiveClassRequestTests(BookingTestCase):
             ask(self.student, at(20, 9), tutor=self.thabo)
         ask(self.other, at(20, 9), tutor=self.thabo)
 
+    def test_all_of_the_last_day_on_the_form_can_be_booked(self):
+        ask(self.student, at(365, 23), tutor=self.thabo)
+        with self.assertRaisesRegex(RequestError, "within the next 12 months"):
+            ask(self.student, at(366, 0), tutor=self.thabo)
+
     def test_sending_the_same_form_twice_makes_one_booking(self):
         first = ask(self.student, at(2, 9), key="same-form-key")
         self.assertEqual(ask(self.student, at(2, 9), key="same-form-key"), first)
