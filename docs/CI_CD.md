@@ -41,10 +41,18 @@ Create this GitHub Actions repository secret:
 
 The Docker Hub username is fixed to `bethuelm` in the workflow. Never store the Docker Hub password or access token in source code, repository variables, workflow logs or image layers.
 
-After every successful push to `main`, the workflow publishes both of these Linux `amd64` and `arm64` tags:
+After every successful push to `main`, the workflow publishes these Linux `amd64` and `arm64` tags:
 
 - `bethuelm/amaris-mathematics-academy:<full-commit-sha>`
 - `bethuelm/amaris-mathematics-academy:latest`
+- `bethuelm/amaris-mathematics-academy:frontend-<full-commit-sha>`
+- `bethuelm/amaris-mathematics-academy:frontend-latest`
+
+The first two are the Django backend, and the `frontend-` tags are the website pages (port 3000). The website reads `SITE_URL`, `CMS_API_URL`, `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY` when it starts, so no address or key is stored in the image. For example:
+
+```bash
+docker run -p 3000:3000 --env-file frontend/.env bethuelm/amaris-mathematics-academy:frontend-latest
+```
 
 The Docker Hub tags are build outputs. Amazon ECS uses the reviewed Amazon ECR image digest for the target environment.
 

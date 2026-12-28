@@ -450,5 +450,100 @@ jobs:
         name: Record immutable image reference
         run: echo "reference=${REGISTRY_IMAGE}:${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
 
+  # The website pages contain processor-specific files, so each processor type is built on its own kind of runner.
+  build-frontend-image:
+    name: Build website image (${{ matrix.arch }})
+    if: github.event_name != 'pull_request'
+    runs-on: ${{ matrix.runner }}
+    needs: [container-security, frontend-quality, responsive-browser, backend-quality, dependency-security, secret-security]
+    permissions:
+      contents: read
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Build the image
+        uses: docker/build-push-action@v6
+        with:
+          context: frontend
+          file: deploy/aws/frontend.Dockerfile
+          load: true
+          tags: website:check
+      - name: Check that the website starts
+        shell: bash
+        run: |
+          docker run -d --name website -e SITE_URL=http://127.0.0.1:3000 website:check
+          for _ in {1..40}; do
+            code=$(docker exec website node -e \
+              'fetch("http://127.0.0.1:3000/login").then((reply) => console.log(reply.status))' 2>/dev/null || true)
+            [[ "$code" == 200 ]] && exit 0
+            sleep 2
+          done
+          docker logs website 2>&1 | tail -30
+          exit 1
+      - uses: docker/login-action@v3
+        with:
+          registry: docker.io
+          username: bethuelm
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - id: push
+        name: Push the image without a tag
+        uses: docker/build-push-action@v6
+        with:
+          context: frontend
+          file: deploy/aws/frontend.Dockerfile
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          outputs: type=image,name=${{ env.REGISTRY_IMAGE }},push-by-digest=true,name-canonical=true,push=true
+      - name: Record the image digest
+        shell: bash
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "$DIGEST" > "digest-${{ matrix.arch }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: website-digest-${{ matrix.arch }}
+          path: digest-${{ matrix.arch }}
+          if-no-files-found: error
+          retention-days: 1
+
+  publish-frontend-image:
+    name: Publish website image to Docker Hub
+    runs-on: ubuntu-latest
+    needs: [build-frontend-image]
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: website-digest-*
+          merge-multiple: true
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: docker.io
+          username: bethuelm
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Give both processor types one tag
+        shell: bash
+        env:
+          IS_MAIN: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+        run: |
+          set -euo pipefail
+          tags=(--tag "$REGISTRY_IMAGE:frontend-$GITHUB_SHA")
+          if [[ "$IS_MAIN" == true ]]; then tags+=(--tag "$REGISTRY_IMAGE:frontend-latest"); fi
+          docker buildx imagetools create "${tags[@]}" \
+            "$REGISTRY_IMAGE@$(cat digest-amd64)" "$REGISTRY_IMAGE@$(cat digest-arm64)"
+          docker buildx imagetools inspect "$REGISTRY_IMAGE:frontend-$GITHUB_SHA"
+
 # ECS image verification, publication and rollout are handled by the dedicated AWS workflows.
 # This generic quality gate does not promote or deploy any hosted service.
