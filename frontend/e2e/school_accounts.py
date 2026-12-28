@@ -123,8 +123,9 @@ class SignInServer(fixture.FixtureServer):
 
 def excel(*rows, sheet=None):
     book = load_workbook(io.BytesIO(sheet)) if sheet else Workbook()
-    for row in rows:
-        book.worksheets[0].append(row)
+    for number, row in enumerate(rows, 2 if sheet else 1):
+        for column, value in enumerate(row, 2 if sheet else 1):  # Our own sheet starts with the school's name.
+            book.worksheets[0].cell(number, column, value)
     file = io.BytesIO()
     book.save(file)
     return {"name": "learners.xlsx", "mimeType": "application/octet-stream", "buffer": file.getvalue()}
@@ -135,6 +136,7 @@ def uploads(head, head_context, person, django, mailbox):
     template = head_context.request.get(ORIGIN + "/api/school-learners/template")
     assert template.status == 200
     sheet = template.body()
+    assert load_workbook(io.BytesIO(sheet))["Learners"]["A2"].value
     names = ["Zanele Radebe", "Yusuf Adams", "Xolani Ngcobo", "Wendy Smit"]
     scopes = [("CAPS", "Grade 10"), ("IEB", 11), ("NCV", "Level 2"), ("CAPS", "Grade 8")]
     rows = [(*name.split(), f"{name.split()[0].lower()}@example.test", *scope, "A")
