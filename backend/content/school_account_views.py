@@ -402,10 +402,10 @@ class SchoolUploadTemplateView(SchoolAPIView):
     @extend_schema(responses={(200, XLSX_TYPE): OpenApiTypes.BINARY})
     def get(self, request):
         """An empty sheet with the right headings and the choices for curriculum and grade."""
-        self.person(manager=True)
+        school = self.person(manager=True).account.school.name
         response = HttpResponse(content_type=XLSX_TYPE)
         response["Content-Disposition"] = 'attachment; filename="amaris-learners.xlsx"'
-        school_uploads.template().save(response)
+        school_uploads.template(school).save(response)
         return response
 
 

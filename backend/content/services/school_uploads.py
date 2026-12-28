@@ -182,22 +182,27 @@ def read_learners(name: str, content: bytes) -> list[dict]:
     return learners
 
 
-def template() -> Workbook:
+def template(school: str) -> Workbook:
+    """The sheet for one school, with its name in every row. The reader ignores that column, so a sheet without it
+    works too, and learners always join the school that uploads the file."""
     book = Workbook()
     sheet = book.active
     sheet.title = "Learners"
-    sheet.append([label for label, *_ in COLUMNS])
-    for cell, width in zip(sheet[1], (22, 22, 34, 14, 18, 12), strict=True):
+    sheet.append(["School", *(label for label, *_ in COLUMNS)])
+    for _ in range(MAX_ROWS):
+        sheet.append([school])
+    for cell, width in zip(sheet[1], (min(60, max(22, len(school) + 2)), 22, 22, 34, 14, 18, 12), strict=True):
         cell.font = Font(bold=True)
         sheet.column_dimensions[cell.column_letter].width = width
     sheet.freeze_panes = "A2"
-    for column, options in (("D", tuple(CURRICULA)), ("E", LEVELS)):
+    for column, options in (("E", tuple(CURRICULA)), ("F", LEVELS)):
         choice = DataValidation(type="list", formula1=f'"{",".join(options)}"', allow_blank=True)
         choice.error = f"Choose one of: {', '.join(options)}"
         sheet.add_data_validation(choice)
         choice.add(f"{column}2:{column}{MAX_ROWS + 1}")
     notes = book.create_sheet("How to fill in")
     notes.append(["Column", "What to write"])
+    notes.append(["School", "Your school's name is already there. Learners join the school that uploads the file."])
     for label, _, _, note in COLUMNS:
         notes.append([label, note])
     notes.append([])

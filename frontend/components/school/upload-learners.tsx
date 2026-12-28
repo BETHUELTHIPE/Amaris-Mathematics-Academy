@@ -36,7 +36,7 @@ export function UploadLearners() {
   return <form onSubmit={upload} className="grid min-w-0 gap-4">
     <div className="flex flex-wrap items-center gap-3">
       <a href="/api/school-learners/template" className={secondary}>Get the Excel sheet</a>
-      <p className="text-sm leading-6 text-[#455775]">Its columns: first name, surname, email, curriculum, grade or level, and class.</p>
+      <p className="text-sm leading-6 text-[#455775]">Your school’s name is already on it. The other columns: first name, surname, email, curriculum, grade or level, and class.</p>
     </div>
     <label className="grid gap-2 font-semibold">Your filled-in Excel file
       <input name="file" type="file" required accept=".xlsx,.csv" className="min-h-12 w-full min-w-0 rounded-xl border border-[#cbd6e5] bg-white p-2 text-base font-normal file:mr-3 file:min-h-9 file:rounded-lg file:border-0 file:bg-[#e6eefb] file:px-4 file:font-semibold file:text-[#0b2347]" />
