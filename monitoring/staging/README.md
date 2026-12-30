@@ -7,7 +7,7 @@ only whether it answers.
 | --- | --- |
 | Grafana | Charts of website traffic, crashes, speed, background jobs and PayFast notifications |
 | Prometheus | The measurements behind the charts, and the alert rules in `config/rules.yml` |
-| Flower | Background jobs as they run |
+| Flower | Background jobs as they run: the newest 5,000, about three hours |
 | Task history | Every background job, kept in a database |
 | Live activity | What students, tutors and staff are doing now, with charts, and every student by name with what they do now and did before. Super admins only. Part of the website, refreshed every 10 seconds. Names and contact details are never sent to Airflow, the measurements or the logs |
 | Airflow | A check of every student and tutor workflow, step by step, every quarter hour |
