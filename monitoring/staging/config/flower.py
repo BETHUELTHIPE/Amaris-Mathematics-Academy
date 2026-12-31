@@ -53,6 +53,9 @@ def run():
             FLOWER_ENABLE_EVENTS="False",
             FLOWER_INSPECT_TIMEOUT="5000",
             FLOWER_PURGE_OFFLINE_WORKERS="86400",
+            # About three hours of jobs. The default, 100,000, outgrows the container's memory in
+            # 15 hours and stops all four tools. "Task history" keeps every job in a database.
+            FLOWER_MAX_TASKS="5000",
             CELERY_BROKER_URL=url,
             CELERY_RESULT_BACKEND=url,
             SSL_CERT_FILE=str(ca),
